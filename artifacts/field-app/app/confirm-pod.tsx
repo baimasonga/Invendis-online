@@ -198,31 +198,34 @@ export default function ConfirmPodScreen() {
   const [dispatchLoading, setDispatchLoading] = useState(false);
   const [dispatchLoadError, setDispatchLoadError] = useState(false);
 
+  // GPS capture — run once on mount only
   useEffect(() => {
     captureGPS();
-    if (token) {
-      getOtpStatus(token)
-        .then((s) => setOtpEnabled(s.otpEnabled))
-        .catch(() => {});
-      if (dispatchId) {
-        setDispatchLoading(true);
-        setDispatchLoadError(false);
-        getDispatch(token, Number(dispatchId))
-          .then(d => {
-            const items = (d.items ?? []).filter(i => i.inputItemId != null);
-            setDispatchItems(items);
-            const initial: Record<number, string> = {};
-            for (const item of items) initial[item.inputItemId!] = "0";
-            setItemQtys(initial);
-          })
-          .catch((e) => {
-            console.error("Failed to load dispatch items:", e);
-            setDispatchLoadError(true);
-          })
-          .finally(() => setDispatchLoading(false));
-      }
-    }
   }, []);
+
+  // OTP status + dispatch items — wait for token (loaded async from AsyncStorage)
+  useEffect(() => {
+    if (!token) return;
+    getOtpStatus(token)
+      .then((s) => setOtpEnabled(s.otpEnabled))
+      .catch(() => {});
+    if (!dispatchId) return;
+    setDispatchLoading(true);
+    setDispatchLoadError(false);
+    getDispatch(token, Number(dispatchId))
+      .then(d => {
+        const items = (d.items ?? []).filter(i => i.inputItemId != null);
+        setDispatchItems(items);
+        const initial: Record<number, string> = {};
+        for (const item of items) initial[item.inputItemId!] = "0";
+        setItemQtys(initial);
+      })
+      .catch((e) => {
+        console.error("Failed to load dispatch items:", e);
+        setDispatchLoadError(true);
+      })
+      .finally(() => setDispatchLoading(false));
+  }, [token]);
 
   useEffect(() => {
     if (Platform.OS !== "android") return;
@@ -842,6 +845,35 @@ export default function ConfirmPodScreen() {
               >
                 <Text style={{ color: colors.primary, fontSize: 13, fontFamily: "Inter_600SemiBold" }}>Retry</Text>
               </TouchableOpacity>
+            </View>
+          ) : dispatchId && !dispatchLoading && dispatchItems.length === 0 ? (
+            // dispatchId present but no items found — show single-qty fallback with a note
+            <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
+              <Text style={[styles.sectionLabel, { color: colors.mutedForeground }]}>Quantity Issued</Text>
+              <Text style={{ fontSize: 12, fontFamily: "Inter_400Regular", color: colors.mutedForeground, marginBottom: 8 }}>
+                No items configured for this dispatch — enter total quantity below.
+              </Text>
+              <View style={styles.qtyRow}>
+                <TouchableOpacity
+                  style={[styles.qtyBtn, { backgroundColor: colors.muted, borderRadius: colors.radius }]}
+                  onPress={() => setQuantity((v) => String(Math.max(1, Number(v) - 1)))}
+                >
+                  <Feather name="minus" size={18} color={colors.foreground} />
+                </TouchableOpacity>
+                <TextInput
+                  style={[styles.qtyInput, { borderColor: colors.border, color: colors.foreground, borderRadius: colors.radius }]}
+                  value={quantity}
+                  onChangeText={setQuantity}
+                  keyboardType="numeric"
+                  textAlign="center"
+                />
+                <TouchableOpacity
+                  style={[styles.qtyBtn, { backgroundColor: colors.muted, borderRadius: colors.radius }]}
+                  onPress={() => setQuantity((v) => String(Number(v) + 1))}
+                >
+                  <Feather name="plus" size={18} color={colors.foreground} />
+                </TouchableOpacity>
+              </View>
             </View>
           ) : dispatchItems.length > 0 ? (
             <View style={[styles.section, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
