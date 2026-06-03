@@ -25,6 +25,21 @@ router.post("/api/master-data/districts", requireAnyAuth, requireRoleIfJwt("Admi
   await logAudit(req, "CREATE", "MasterData", `Created district: ${name}`, "district", (data as any).id);
   res.status(201).json(snakeToCamel(data));
 });
+router.put("/api/master-data/districts/:id", requireAnyAuth, requireRoleIfJwt("Admin", "ProjectManager"), async (req, res) => {
+  const { name, code } = req.body;
+  if (!name || !code) { res.status(400).json({ error: "name and code are required" }); return; }
+  const { data, error } = await supa.from("districts").update({ name, code }).eq("id", Number(req.params.id)).select().single();
+  if (error) { res.status(500).json({ error: error.message }); return; }
+  await logAudit(req, "UPDATE", "MasterData", `Updated district: ${name}`, "district", Number(req.params.id));
+  res.json(snakeToCamel(data));
+});
+router.delete("/api/master-data/districts/:id", requireAnyAuth, requireRoleIfJwt("Admin", "ProjectManager"), async (req, res) => {
+  const id = Number(req.params.id);
+  const { error } = await supa.from("districts").delete().eq("id", id);
+  if (error) { res.status(500).json({ error: error.message }); return; }
+  await logAudit(req, "DELETE", "MasterData", `Deleted district ID ${id}`, "district", id);
+  res.json({ success: true });
+});
 
 // ── Chiefdoms ─────────────────────────────────────────────────────────────────
 router.get("/api/master-data/chiefdoms", requireAnyAuth, async (req, res) => {
