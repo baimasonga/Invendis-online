@@ -16,3 +16,4 @@
 - [EAS lockfile rule](eas-lockfile-rule.md) — After any package.json change, run pnpm install + push pnpm-lock.yaml BEFORE triggering EAS build, or it fails with ERR_PNPM_OUTDATED_LOCKFILE.
 - [AWS S3 bucket region](aws-s3-region.md) — invendimages is in us-east-1 (not eu-west-2); wrong region → 301 on PUT; 403 → missing AmazonS3FullAccess on invendis-edge-system.
 - [S3 presigned URL — React Native blob upload](s3-presigned-url-react-native.md) — Never sign ContentType in PutObjectCommand for RN clients; blob body overrides explicit header → SignatureDoesNotMatch. Also: bucket needs CORS configured for direct uploads.
+- [Supabase security-definer execution](supabase-security-definer-execute.md) — Server-only RPCs must revoke default PUBLIC execution before granting service_role.
