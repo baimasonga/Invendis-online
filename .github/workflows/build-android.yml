@@ -106,37 +106,39 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('artifacts/field-app/android/**/*.gradle*') }}
           restore-keys: gradle-${{ runner.os }}-
 
-      # Auto-generate a signing keystore (use ANDROID_KEYSTORE_BASE64 secret for production signing)
+      # Release artifacts must be signed with the project's persistent upload key.
       - name: Prepare signing keystore
         id: signing
-        working-directory: artifacts/field-app/android/app
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASS: ${{ secrets.ANDROID_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > release.keystore
-            echo "store_file=$(pwd)/release.keystore" >> $GITHUB_OUTPUT
-            echo "store_password=$STORE_PASS" >> $GITHUB_OUTPUT
-            echo "key_alias=$KEY_ALIAS"       >> $GITHUB_OUTPUT
-            echo "key_password=$KEY_PASS"     >> $GITHUB_OUTPUT
-            echo "signed=production"          >> $GITHUB_OUTPUT
-          else
-            keytool -genkeypair -v \
-              -keystore release.keystore \
-              -alias release \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass invendis123 -keypass invendis123 \
-              -dname "CN=Invendis Field,OU=Mobile,O=Invendis,L=Freetown,C=SL" \
-              2>/dev/null || true
-            echo "store_file=$(pwd)/release.keystore" >> $GITHUB_OUTPUT
-            echo "store_password=invendis123"         >> $GITHUB_OUTPUT
-            echo "key_alias=release"                  >> $GITHUB_OUTPUT
-            echo "key_password=invendis123"           >> $GITHUB_OUTPUT
-            echo "signed=auto-keystore"               >> $GITHUB_OUTPUT
+          missing=()
+          [ -n "$KEYSTORE_B64" ] || missing+=("ANDROID_KEYSTORE_BASE64")
+          [ -n "$STORE_PASS" ] || missing+=("ANDROID_STORE_PASSWORD")
+          [ -n "$KEY_ALIAS" ] || missing+=("ANDROID_KEY_ALIAS")
+          [ -n "$KEY_PASS" ] || missing+=("ANDROID_KEY_PASSWORD")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Release signing is not configured. Add these protected GitHub secrets: ${missing[*]}"
+            exit 1
           fi
+
+          keystore_path="$RUNNER_TEMP/invendis-field-release.keystore"
+          if ! printf '%s' "$KEYSTORE_B64" | base64 --decode > "$keystore_path"; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not valid base64."
+            rm -f "$keystore_path"
+            exit 1
+          fi
+          if ! keytool -list -keystore "$keystore_path" -storepass "$STORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::The configured Android keystore, store password, or key alias is invalid."
+            rm -f "$keystore_path"
+            exit 1
+          fi
+
+          echo "store_file=$keystore_path" >> "$GITHUB_OUTPUT"
+          echo "signed=persistent-keystore" >> "$GITHUB_OUTPUT"
 
       - name: Build release APK
         if: github.event.inputs.build_type != 'aab'
@@ -147,18 +149,32 @@ jobs:
             --no-daemon \
             --stacktrace \
             "-Pandroid.injected.signing.store.file=${{ steps.signing.outputs.store_file }}" \
-            "-Pandroid.injected.signing.store.password=${{ steps.signing.outputs.store_password }}" \
-            "-Pandroid.injected.signing.key.alias=${{ steps.signing.outputs.key_alias }}" \
-            "-Pandroid.injected.signing.key.password=${{ steps.signing.outputs.key_password }}"
+            "-Pandroid.injected.signing.store.password=$ANDROID_STORE_PASSWORD" \
+            "-Pandroid.injected.signing.key.alias=$ANDROID_KEY_ALIAS" \
+            "-Pandroid.injected.signing.key.password=$ANDROID_KEY_PASSWORD"
         env:
           ANDROID_HOME: ${{ env.ANDROID_HOME }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
       - name: Build release AAB
         if: github.event.inputs.build_type == 'aab'
         working-directory: artifacts/field-app/android
-        run: ./gradlew bundleRelease --no-daemon --stacktrace
+        run: |
+          chmod +x gradlew
+          ./gradlew bundleRelease \
+            --no-daemon \
+            --stacktrace \
+            "-Pandroid.injected.signing.store.file=${{ steps.signing.outputs.store_file }}" \
+            "-Pandroid.injected.signing.store.password=$ANDROID_STORE_PASSWORD" \
+            "-Pandroid.injected.signing.key.alias=$ANDROID_KEY_ALIAS" \
+            "-Pandroid.injected.signing.key.password=$ANDROID_KEY_PASSWORD"
         env:
           ANDROID_HOME: ${{ env.ANDROID_HOME }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
       - name: Find and upload APK artifact
         if: github.event.inputs.build_type != 'aab'
