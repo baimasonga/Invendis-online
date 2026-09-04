@@ -95,6 +95,8 @@ async function installSchema() {
   `);
   run("psql", ["-h", directory, "-p", String(port), "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-f",
     resolve(root, "supabase/migrations/20260905004200_pod_submission_idempotency_and_approver_security.sql")]);
+  run("psql", ["-h", directory, "-p", String(port), "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-f",
+    resolve(root, "supabase/migrations/20260905004300_serialize_idempotent_pod_submissions.sql")]);
   psql(`
     INSERT INTO farmers VALUES (1), (2), (3), (4), (5);
     INSERT INTO dispatches VALUES (1, 10, 'Arrived'), (2, 10, 'Arrived');
@@ -103,7 +105,7 @@ async function installSchema() {
   `);
 }
 
-test("PoD migration enforces proof lifecycle and duplicate approvals in PostgreSQL", async (t) => {
+test("PoD migrations enforce proof lifecycle, concurrent idempotency, and duplicate rejection", async (t) => {
   await startDatabase();
   t.after(stopDatabase);
   await installSchema();

@@ -54,10 +54,6 @@ DECLARE
 BEGIN
   IF jsonb_typeof(p_items) <> 'array' THEN RAISE EXCEPTION 'items must be an array' USING ERRCODE='22023'; END IF;
   IF v_submission_key IS NOT NULL THEN
-    -- A unique index alone cannot make two concurrent retries idempotent: the
-    -- losing caller could block on the proof row and see it consumed before it
-    -- reaches the unique-key recovery path. Serialize attempts for this key.
-    PERFORM pg_advisory_xact_lock(hashtextextended(v_submission_key, 0));
     SELECT * INTO v_existing FROM pod WHERE submission_key = v_submission_key FOR UPDATE;
     IF FOUND THEN RETURN to_jsonb(v_existing); END IF;
   END IF;
@@ -70,7 +66,7 @@ BEGIN
     PERFORM 1 FROM dispatch_items WHERE dispatch_id=v_dispatch_id ORDER BY id FOR UPDATE;
     FOR v_item IN SELECT input_item_id,sum(quantity_delivered) quantity FROM jsonb_to_recordset(p_items) x(input_item_id integer,quantity_delivered double precision) GROUP BY input_item_id LOOP
       IF v_item.input_item_id IS NULL OR v_item.quantity IS NULL OR v_item.quantity<=0 OR v_item.quantity IN ('Infinity'::float8,'-Infinity'::float8,'NaN'::float8) THEN RAISE EXCEPTION 'items require positive finite quantities' USING ERRCODE='22023'; END IF;
-      SELECT quantity_loaded,COALESCE(quantity_delivered,0) AS quantity_delivered INTO v_manifest FROM dispatch_items WHERE dispatch_id=v_dispatch_id AND input_item_id=v_item.input_item_id;
+      SELECT quantity_loaded,COALESCE(quantity_delivered,0) INTO v_manifest FROM dispatch_items WHERE dispatch_id=v_dispatch_id AND input_item_id=v_item.input_item_id;
       IF NOT FOUND THEN RAISE EXCEPTION 'input item % is not on dispatch %',v_item.input_item_id,v_dispatch_id USING ERRCODE='23503'; END IF;
       SELECT COALESCE(sum(qty),0) INTO v_pending FROM (SELECT pi.quantity_delivered qty FROM pod p JOIN pod_items pi ON pi.pod_id=p.id WHERE p.dispatch_id=v_dispatch_id AND p.status='Pending' AND pi.input_item_id=v_item.input_item_id UNION ALL SELECT p.quantity_delivered FROM pod p WHERE p.dispatch_id=v_dispatch_id AND p.status='Pending' AND p.input_item_id=v_item.input_item_id AND NOT EXISTS(SELECT 1 FROM pod_items pi WHERE pi.pod_id=p.id)) reserved;
       v_remaining:=v_manifest.quantity_loaded-v_manifest.quantity_delivered-v_pending;
