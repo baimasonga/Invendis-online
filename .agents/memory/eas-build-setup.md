@@ -3,18 +3,6 @@ name: EAS build setup
 description: How to trigger EAS Android APK builds from within Replit for the field-app.
 ---
 
-## Account & project
-
-- Expo account: `amadu-bangura` (EXPO_TOKEN secret is for this account)
-- EAS project ID: `1aab4d73-31bd-4726-8566-ef26af36b6d8` — must match `extra.eas.projectId` in app.json
-- Android package: `com.medbangz.fieldapp`
-- app.json must have `"owner": "amadu-bangura"`, `"slug": "invendis-app"`, `"extra.eas.projectId": "1aab4d73-31bd-4726-8566-ef26af36b6d8"`
-- EXPO_TOKEN secret holds the personal access token for EAS CLI
-
-**Note on old configs:** Earlier sessions used `medbangz`, `medbangs`, or `field-app` slug — all stale. The current live project is always `amadu-bangura/invendis-app`.
-
-**Why the projectId matters:** EAS CLI reads `extra.eas.projectId` from app.json and rejects the build immediately at "Read app config" if it doesn't match the project linked in the Expo account.
-
 ## Git shim (required)
 
 Replit blocks `git archive` (used internally by EAS CLI to package files). Fix: create a fake `git` binary at `/tmp/fake-git/git` that:

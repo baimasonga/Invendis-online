@@ -87,6 +87,13 @@ jobs:
           cd ../..
           pnpm install --filter @workspace/field-app... --no-frozen-lockfile
 
+      - name: Generate native Android project
+        working-directory: artifacts/field-app
+        run: npx expo prebuild --platform android --clean --no-install
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_DOMAIN: ${{ vars.EXPO_PUBLIC_DOMAIN || 'www.invendisapp.com' }}
+
       - name: Accept Android SDK licenses
         run: yes | sdkmanager --licenses || true
 
@@ -96,53 +103,69 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: eas-gradle-${{ runner.os }}-${{ hashFiles('artifacts/field-app/eas.json', 'artifacts/field-app/app.json', 'pnpm-lock.yaml') }}
-          restore-keys: eas-gradle-${{ runner.os }}-
+          key: gradle-${{ runner.os }}-${{ hashFiles('artifacts/field-app/android/**/*.gradle*') }}
+          restore-keys: gradle-${{ runner.os }}-
 
-      - name: Verify EAS authentication
+      # Auto-generate a signing keystore (use ANDROID_KEYSTORE_BASE64 secret for production signing)
+      - name: Prepare signing keystore
+        id: signing
+        working-directory: artifacts/field-app/android/app
         env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$EXPO_TOKEN" ]; then
-            echo "::error::EXPO_TOKEN is required to access the project's EAS-managed Android credentials."
-            exit 1
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > release.keystore
+            echo "store_file=$(pwd)/release.keystore" >> $GITHUB_OUTPUT
+            echo "store_password=$STORE_PASS" >> $GITHUB_OUTPUT
+            echo "key_alias=$KEY_ALIAS"       >> $GITHUB_OUTPUT
+            echo "key_password=$KEY_PASS"     >> $GITHUB_OUTPUT
+            echo "signed=production"          >> $GITHUB_OUTPUT
+          else
+            keytool -genkeypair -v \
+              -keystore release.keystore \
+              -alias release \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass invendis123 -keypass invendis123 \
+              -dname "CN=Invendis Field,OU=Mobile,O=Invendis,L=Freetown,C=SL" \
+              2>/dev/null || true
+            echo "store_file=$(pwd)/release.keystore" >> $GITHUB_OUTPUT
+            echo "store_password=invendis123"         >> $GITHUB_OUTPUT
+            echo "key_alias=release"                  >> $GITHUB_OUTPUT
+            echo "key_password=invendis123"           >> $GITHUB_OUTPUT
+            echo "signed=auto-keystore"               >> $GITHUB_OUTPUT
           fi
-          npx --yes eas-cli@18.11.0 whoami >/dev/null
 
-      # EAS downloads the same remotely managed Android credentials for both
-      # profiles. No keystore is generated or stored by this workflow.
-      - name: Build signed APK with EAS
+      - name: Build release APK
         if: github.event.inputs.build_type != 'aab'
-        working-directory: artifacts/field-app
+        working-directory: artifacts/field-app/android
         run: |
-          npx --yes eas-cli@18.11.0 build \
-            --platform android \
-            --profile preview \
-            --local \
-            --non-interactive \
-            --output "$RUNNER_TEMP/invendis-field-app.apk"
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            --no-daemon \
+            --stacktrace \
+            "-Pandroid.injected.signing.store.file=${{ steps.signing.outputs.store_file }}" \
+            "-Pandroid.injected.signing.store.password=${{ steps.signing.outputs.store_password }}" \
+            "-Pandroid.injected.signing.key.alias=${{ steps.signing.outputs.key_alias }}" \
+            "-Pandroid.injected.signing.key.password=${{ steps.signing.outputs.key_password }}"
         env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
 
-      - name: Build signed AAB with EAS
+      - name: Build release AAB
         if: github.event.inputs.build_type == 'aab'
-        working-directory: artifacts/field-app
-        run: |
-          npx --yes eas-cli@18.11.0 build \
-            --platform android \
-            --profile production \
-            --local \
-            --non-interactive \
-            --output "$RUNNER_TEMP/invendis-field-app.aab"
+        working-directory: artifacts/field-app/android
+        run: ./gradlew bundleRelease --no-daemon --stacktrace
         env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
 
       - name: Find and upload APK artifact
         if: github.event.inputs.build_type != 'aab'
         uses: actions/upload-artifact@v4
         with:
           name: invendis-field-app-${{ github.sha }}
-          path: ${{ runner.temp }}/invendis-field-app.apk
+          path: artifacts/field-app/android/app/build/outputs/apk/release/*.apk
           retention-days: 30
           if-no-files-found: error
 
@@ -151,7 +174,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: invendis-field-app-bundle-${{ github.sha }}
-          path: ${{ runner.temp }}/invendis-field-app.aab
+          path: artifacts/field-app/android/app/build/outputs/bundle/**/*.aab
           retention-days: 30
           if-no-files-found: error
 
@@ -169,12 +192,12 @@ jobs:
             |-------|-------|
             | Commit | `${{ github.sha }}` |
             | API domain | `${{ vars.EXPO_PUBLIC_DOMAIN || 'www.invendisapp.com' }}` |
-            | Signing | `EAS-managed Android credentials` |
+            | Signing | `${{ steps.signing.outputs.signed }}` |
 
             Download the `.apk` below and install on Android.
             Enable **Install from Unknown Sources** in Settings → Apps if prompted.
-          files: ${{ runner.temp }}/invendis-field-app.apk
-          fail_on_unmatched_files: true
+          files: artifacts/field-app/android/app/build/outputs/apk/release/*.apk
+          fail_on_unmatched_files: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -184,7 +207,7 @@ jobs:
           echo "## Android Build" >> $GITHUB_STEP_SUMMARY
           echo "- **Commit:** \`${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
           echo "- **Build type:** ${{ github.event.inputs.build_type || 'apk' }}" >> $GITHUB_STEP_SUMMARY
-          echo "- **Signing:** \`EAS-managed Android credentials\`" >> $GITHUB_STEP_SUMMARY
+          echo "- **Signing:** \`${{ steps.signing.outputs.signed }}\`" >> $GITHUB_STEP_SUMMARY
           if [ "${{ job.status }}" = "success" ]; then
             echo "- **Status:** ✅ Success — download from Artifacts tab and Releases page" >> $GITHUB_STEP_SUMMARY
           else

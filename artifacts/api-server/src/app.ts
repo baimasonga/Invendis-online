@@ -26,8 +26,8 @@ app.use(
     },
   }),
 );
-// CORS_ORIGIN can be a comma-separated list of allowed origins (e.g. Railway portal URL).
-// Defaults to open (*) so existing Replit / local setups continue to work.
+// CORS_ORIGIN can optionally restrict the portal to a comma-separated origin list.
+// Keep reflected origins by default so Replit deployments and previews continue to work.
 const corsOrigins = process.env.CORS_ORIGIN
   ? process.env.CORS_ORIGIN.split(",").map((s) => s.trim())
   : true; // true = reflect any origin
