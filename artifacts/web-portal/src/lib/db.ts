@@ -1102,12 +1102,17 @@ export async function assignDispatchOfficer(id: number, fieldOfficerId: number |
 }
 
 export async function cancelDispatch(id: number, reason?: string) {
-  const { data, error } = await supabase.from("dispatches")
-    .update({ status: "Cancelled", cancel_reason: reason ?? null, cancelled_at: new Date().toISOString(), updated_at: new Date().toISOString() })
-    .eq("id", id).select().single();
-  if (error) throw new Error(error.message);
-  await logAudit("UPDATE", "dispatch", `Cancelled manifest #${id}${reason ? ` — ${reason}` : ""}`, "dispatch", id);
-  return cc(data);
+  const token = await dispatchToken();
+  const resp = await fetch(apiUrl(`/api/dispatch/${id}/cancel`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ reason }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ error: resp.statusText }));
+    throw new Error((err as any).error ?? "Failed to cancel dispatch");
+  }
+  return cc(await resp.json());
 }
 
 export async function removeDispatchItem(dispatchId: number, itemId: number) {
@@ -1300,27 +1305,47 @@ export async function getPodStats() {
 }
 
 export async function createPod(payload: any) {
-  const userId = await intUid();
-  const podCode = generatePodCode();
-  const { data, error } = await supabase.from("pod").insert({
-    pod_code: podCode,
-    farmer_id: payload.farmerId,
-    campaign_id: payload.campaignId ?? null,
-    dispatch_id: payload.dispatchId ?? null,
-    field_officer_id: userId,
-    quantity_delivered: payload.quantityDelivered ? Number(payload.quantityDelivered) : null,
-    notes: payload.notes ?? null,
-    otp_status: payload.otpStatus ?? "Pending",
-    face_status: payload.faceStatus ?? "Pending",
-    photo_url: payload.photoUrl ?? null,
-    farmer_latitude: payload.farmerLatitude ?? null,
-    farmer_longitude: payload.farmerLongitude ?? null,
-    status: payload.status ?? "Pending",
-    submitted_at: new Date().toISOString(),
-  }).select().single();
-  if (error) throw new Error(error.message);
-  await logAudit("CREATE", "pod", `Recorded delivery POD #${(data as any).id}`, "pod", (data as any).id);
-  return cc(data);
+  const token = await podToken();
+  const items = Array.isArray(payload.items)
+    ? payload.items.map((item: any) => ({
+        inputItemId: Number(item.inputItemId ?? item.input_item_id),
+        quantity: Number(item.quantity ?? item.quantityDelivered ?? item.quantity_delivered),
+      }))
+    : payload.inputItemId != null && payload.quantityDelivered != null
+      ? [{ inputItemId: Number(payload.inputItemId), quantity: Number(payload.quantityDelivered) }]
+      : undefined;
+  const resp = await fetch(apiUrl("/api/pod"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      farmerId: Number(payload.farmerId),
+      dispatchId: payload.dispatchId ?? undefined,
+      campaignId: payload.campaignId ?? undefined,
+      inputItemId: payload.inputItemId ?? undefined,
+      inputBarcode: payload.inputBarcode ?? undefined,
+      quantityDelivered: payload.quantityDelivered != null ? Number(payload.quantityDelivered) : undefined,
+      items,
+      notes: payload.notes ?? undefined,
+      otpStatus: payload.otpStatus ?? "Pending",
+      otpVerified: payload.otpVerified,
+      faceStatus: payload.faceStatus ?? "Pending",
+      faceSimilarity: payload.faceSimilarity ?? undefined,
+      // The server persists the captured portal photo as the face-photo key.
+      facePhotoKey: payload.facePhotoKey ?? payload.photoUrl ?? undefined,
+      photoKeys: payload.photoKeys ?? undefined,
+      photoGpsCoords: payload.photoGpsCoords ?? undefined,
+      farmerLatitude: payload.farmerLatitude ?? undefined,
+      farmerLongitude: payload.farmerLongitude ?? undefined,
+      overrideReason: payload.overrideReason ?? undefined,
+      otpCode: payload.otpCode ?? undefined,
+      actualGroupSize: payload.actualGroupSize ?? undefined,
+    }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ error: resp.statusText }));
+    throw new Error((err as any).error ?? "Failed to submit PoD");
+  }
+  return cc(await resp.json());
 }
 
 async function getSupabaseAccessToken(): Promise<string | null> {
@@ -2383,11 +2408,16 @@ export async function approvePod(id: number, forceApprove = false): Promise<{ du
 }
 
 export async function flagPodException(id: number, notes?: string): Promise<void> {
-  const { error } = await supabase.from("pod")
-    .update({ status: "Exception", ...(notes ? { notes } : {}) })
-    .eq("id", id);
-  if (error) throw new Error(error.message);
-  await logAudit("UPDATE", "pod", `Flagged PoD #${id} as Exception`, "pod", id);
+  const token = await podToken();
+  const resp = await fetch(apiUrl(`/api/pod/${id}/flag-exception`), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ notes }),
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({ error: resp.statusText }));
+    throw new Error((err as any).error ?? "Failed to flag PoD exception");
+  }
 }
 
 export async function overrideFacePod(id: number, reason: string): Promise<void> {
