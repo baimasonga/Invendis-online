@@ -18,3 +18,4 @@
 - [S3 presigned URL — React Native blob upload](s3-presigned-url-react-native.md) — Never sign ContentType in PutObjectCommand for RN clients; blob body overrides explicit header → SignatureDoesNotMatch. Also: bucket needs CORS configured for direct uploads.
 - [Supabase security-definer execution](supabase-security-definer-execute.md) — Server-only RPCs must revoke default PUBLIC execution before granting service_role.
 - [Applied migrations are immutable](applied-migrations-immutable.md) — Never fix an already-applied migration in place; ship a later forward migration and test the ordered chain.
+- [Supabase migration registration](supabase-migration-registration.md) — SQL editor runs do not enter migration history; register idempotent scripts through the migration API.
