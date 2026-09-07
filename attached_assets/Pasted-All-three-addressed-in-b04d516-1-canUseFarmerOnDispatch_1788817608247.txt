@@ -1,0 +1,19 @@
+All three addressed in b04d516.
+
+1. canUseFarmerOnDispatch — otp.ts has its own copy, separate from the two in pod.ts that I fixed last round. I patched by string match and only hit pod.ts, so the OTP path still rejected Partially Delivered and a beneficiary awaiting the rest of their package couldn't be sent a delivery code. All three guards now import one DELIVERABLE_ALLOCATION_STATUSES, so this can't drift apart again.
+
+2. Duplicate classification — this was the worst of the three, and worse than "a follow-up gets mislabelled." pod.ts:899 flagged any PoD whose beneficiary already had a Verified or Pending PoD on the campaign. After a verified partial delivery that's exactly what the legitimate balance looks like — and duplicate_flag makes the approver wrapper refuse it outright. So the balance could be submitted and never approved: allocation stuck at Partially Delivered forever, campaign never completable. The end state was the same dead end I thought I'd removed, just reached one step later.
+
+The fix leans on what the database already decided: where entitlements are tracked, the trigger refuses a delivery once the package is complete and the unique index refuses a second open one, so a PoD that survived insertion is legitimate. The old rule still governs allocations with no materialised lines.
+
+3. Tests — two levels, and I want to be straight about what they are:
+
+tests/allocation-entitlements.test.ts — 8 unit tests over the decision logic, including duplicate classification in both the tracked and legacy branches. The pure rules moved to lib/entitlement-rules.ts (no Supabase import), mirroring how lib/campaign-rules.ts is already split for exactly this reason.
+supabase/tests/50_partial_delivery_cycle.sql — the full submit → approve → submit → approve cycle through submit_pod_atomic and approve_pods_atomic, the same RPCs the routes call: follow-up not flagged, allocation closes only on the second approval, all 29 entitled units accounted for, replayed submission key returns the original PoD, third delivery refused, and a legacy allocation still closing on its first approval.
+These are unit and database level, not HTTP level. supa is a Supabase JS client talking to PostgREST, so booting the Express app against a bare postgres isn't possible without running PostgREST too. I put the logic behind pure functions and tested those, and tested the RPCs directly, rather than claim coverage I don't have.
+
+One more drift find. The cycle test wouldn't run at all: submit_pod_atomic writes eight pod columns schema.sql never declared (input_barcode, override_reason, otp_verified, otp_code, face_photo_key, face_similarity, photo_keys, photo_gps_coords), and field_officer_id was uuid REFERENCES profiles where the RPC writes an integer user id. Declared and corrected. That's now three separate rounds where schema.sql couldn't build a database that runs a delivery — worth a dedicated pass at some point to reconcile it against production wholesale, rather than my finding these one failure at a time.
+
+Verification: 27 node tests (25 pass, 2 pre-existing skips, 0 failures), 38 SQL assertions, typecheck and both production builds clean.
+
+Your run skipping the pg suite is the intended behaviour — scripts/pg-regression.sh exits 127 when no postgres server binaries are present and the wrapper skips rather than fails. If you want it enforced in CI, it needs postgresql on the runner; I can add that to a workflow if you tell me where CI lives.
