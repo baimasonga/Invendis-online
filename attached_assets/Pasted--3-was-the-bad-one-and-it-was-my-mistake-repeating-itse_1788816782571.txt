@@ -1,0 +1,13 @@
+#3 was the bad one, and it was my mistake repeating itself. Migration 04200 renamed the accounting body to approve_pods_atomic_unchecked and put a new approve_pods_atomic wrapper in front of it carrying the active-user, role, and duplicate-flag checks. I copied the pre-rename body out of 003100 and re-created it under the wrapper's name — silently deleting all three checks from a SECURITY DEFINER function that moves stock. My local replay didn't catch it because I approved with a valid user. The accounting changes now go into _unchecked, the wrapper is untouched, and _unchecked is revoked from service_role so it's only reachable through the wrapper. This is the same failure mode as reviewing against a stale branch earlier — I checked 003100 for the function body and didn't check whether anything downstream had superseded it.
+
+The rest:
+
+#1 Both .in("status", ["Approved","Pending"]) filters (pod.ts:420 submission, :1496 OTP) rejected Partially Delivered — so the balance delivery the state exists for was blocked in the API before reaching the DB trigger I'd built for it. Widened via a named constant.
+#2 Approval now refuses to credit a line past quantity_entitled. Dispatch accounting only capped at quantity_loaded, which says nothing about one beneficiary's share.
+#4 The entitlements endpoint had requireAnyAuth and nothing else, on the service-role connection. Now mirrors the campaign-read district scope.
+#5 dispatchId is required on /api/pod/otp/send, so if (rawDispatchId) always won and my entitlement branch was dead code — and the live branch quoted the entire truck's load to one beneficiary. Entitlement first, dispatch totals only as fallback.
+#6 Now one SECURITY DEFINER transaction checking editable campaign, active template, compatible value chain, available items.
+
+Tests: supabase/tests/ — 28 assertions, run by scripts/pg-regression.sh, which replays schema.sql plus all 22 migrations into a throwaway cluster. Wired into pnpm test (skips cleanly with no postgres binaries). All 28 pass; the suite now has 19 tests, 0 failures.
+
+Three of those assertions — inactive approver, unprivileged role, duplicate-flagged PoD — exist specifically because they would have passed silently against d75ce19.
