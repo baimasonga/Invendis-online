@@ -1,0 +1,13 @@
+What I did
+
+Each module now carries its own action list, and every rule is derived from a real call site rather than listed speculatively. Reading the portal's logAudit sites, the entire vocabulary turns out to be CREATE/UPDATE/DELETE plus APPROVE/REJECT on farmers — the one lifecycle pair the browser genuinely performs, since it updates farmers.status directly. SUBMIT, DISPATCH, ARRIVE, RECEIVE, LINK, UNLINK had zero callers. I'd added them from the original endpoint without checking, and an action nobody performs is nothing but attack surface. They're gone.
+
+Your WarehouseManager → dispatch → APPROVE case is now a named regression test, asserted false for every role including Admin, since that transition only happens server-side.
+
+One deviation, flagged deliberately. You asked me to remove dispatch entirely. I kept it at DELETE only. deleteDispatch and removeDispatchItem (db.ts:1455, db.ts:1515) are direct Supabase deletes — dropping the module would leave a destructive operation with no record anywhere. The lifecycle verbs are what needed removing, and they're gone. If you'd still rather lose that record than keep the module name in the assertable set, say so and I'll drop it.
+
+Reported-vs-observed display. Your point that assertion: "client" protects nobody if nothing renders it was correct — the metadata was invisible. Reported rows now carry a "Reported" badge beside the action, with a tooltip explaining it's a portal claim about a direct database change rather than a server-observed event.
+
+Verification: 38 node tests (36 pass, 2 pre-existing skips, 0 failures) — 11 in audit-rules.test.ts — plus 38 SQL assertions, typecheck across all five packages, and both production builds.
+
+Worth noting where this leaves the endpoint honestly: forgery is now bounded to the exact operations a caller can genuinely perform in the browser. A ProjectManager can still assert a farmer approval that didn't happen. The only way to close that completely is to move those Supabase-direct mutations behind API routes so the server audits them as a side effect — the real end state, and a change I'd want scoped on its own rather than folded into this branch.
