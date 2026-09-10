@@ -889,7 +889,18 @@ router.post(
     let arrivalEvidence: any = existingOfflineSubmission?.arrival_evidence_id
       ? { id: existingOfflineSubmission.arrival_evidence_id, verification_status: existingOfflineSubmission.sync_verification_status }
       : null;
-    if (!existingOfflineSubmission && typeof raw.arrivalEvidenceKey === "string" && raw.arrivalEvidenceKey.trim()) {
+    if (!existingOfflineSubmission && body.dispatch_id) {
+      const { data: hardwareArrival } = await supa.from("dispatch_arrival_evidence")
+        .select("id,verification_status,source")
+        .eq("dispatch_id", body.dispatch_id)
+        .eq("source", "hardware_tracker")
+        .eq("verification_status", "GPS Verified")
+        .order("last_captured_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      arrivalEvidence = hardwareArrival;
+    }
+    if (!arrivalEvidence && !existingOfflineSubmission && typeof raw.arrivalEvidenceKey === "string" && raw.arrivalEvidenceKey.trim()) {
       const { data } = await supa.from("dispatch_arrival_evidence")
         .select("id,verification_status")
         .eq("evidence_key", raw.arrivalEvidenceKey.trim())

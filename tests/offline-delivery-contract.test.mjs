@@ -30,3 +30,30 @@ test("server and mobile expose the offline-first contract", () => {
   assert.match(queue, /prepareQueuedPodMedia/);
   assert.match(mobile, /pendingFacePhotoUri/);
 });
+
+test("hardware tracking is the authoritative arrival source", () => {
+  const migration = read("supabase/migrations/20260910130000_hardware_arrival_corroboration.sql");
+  const gps = read("artifacts/api-server/src/routes/gps.ts");
+  const offlineRoute = read("artifacts/api-server/src/routes/offline-delivery.ts");
+  const podRoute = read("artifacts/api-server/src/routes/pod.ts");
+
+  assert.match(migration, /record_hardware_arrival_evidence/i);
+  assert.match(migration, /NEW\.source IS DISTINCT FROM 'hardware'/i);
+  assert.match(migration, /'hardware_tracker'/i);
+  assert.match(migration, /distribution_sites/i);
+  assert.match(migration, /recorded_at <= now\(\)/i);
+  assert.match(migration, /v_age_seconds/i);
+  assert.match(migration, /v_distance_m <= v_geofence_radius/i);
+  assert.match(migration, /ON CONFLICT \(evidence_key\) DO NOTHING/i);
+  assert.match(migration, /UPDATE public\.dispatches/i);
+  assert.match(migration, /REVOKE ALL ON FUNCTION public\.record_hardware_arrival_evidence/i);
+  assert.match(migration, /GRANT EXECUTE ON FUNCTION public\.record_hardware_arrival_evidence\(\)\s+TO service_role/i);
+  assert.match(gps, /GPS positions may only be submitted for your assigned dispatch/i);
+  assert.match(gps, /eq\("gps_device_id", deviceId\)/i);
+  assert.match(gps, /eq\("status", "In Transit"\)/i);
+  assert.match(gps, /dispatch_id:\s+\(activeDispatch as any\)\?\.id/i);
+  assert.match(gps, /source:\s+"hardware"/i);
+  assert.doesNotMatch(gps, /update\(\{ arrived_at: new Date\(\)\.toISOString\(\), status: "Arrived"/i);
+  assert.doesNotMatch(offlineRoute, /update\(\{ status: "Arrived", arrived_at:/i);
+  assert.match(podRoute, /source", "hardware_tracker"/i);
+});

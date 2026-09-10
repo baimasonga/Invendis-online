@@ -177,10 +177,6 @@ router.post("/api/dispatch/:id/arrival-evidence", requireAnyAuth, requireRoleIfJ
     }
   }
   if (error || !data) { res.status(500).json({ error: error?.message ?? "Unable to save arrival evidence" }); return; }
-  if (assessment.status === "GPS Verified" && dispatch.status === "In Transit") {
-    await supa.from("dispatches").update({ status: "Arrived", arrived_at: record.last_captured_at, updated_at: new Date().toISOString() })
-      .eq("id", dispatchId).eq("status", "In Transit").is("arrived_at", null);
-  }
   await logAudit(req, "CAPTURE_ARRIVAL_EVIDENCE", "Dispatch", `Captured ${assessment.status} arrival evidence for dispatch ${dispatchId}`, "dispatch", dispatchId, { evidenceKey, acceptableFixCount: assessment.acceptableFixCount, dwellSeconds: assessment.dwellSeconds });
   res.json({ id: data.id, evidenceKey, verificationStatus: data.verification_status, acceptableFixCount: data.acceptable_fix_count, dwellSeconds: data.dwell_seconds, minimumDistanceM: data.minimum_distance_m, bestAccuracyM: data.best_accuracy_m });
 });

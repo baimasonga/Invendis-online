@@ -184,10 +184,6 @@ router.post("/api/gps/ping", requireAnyAuth, async (req, res) => {
     recorded_at: new Date().toISOString(),
   };
   let { error: trackErr } = await supa.from("gps_track").insert(trackRecord);
-  if (trackErr && /source/i.test(trackErr.message) && /column|schema cache/i.test(trackErr.message)) {
-    const { source: _source, ...legacyTrackRecord } = trackRecord;
-    ({ error: trackErr } = await supa.from("gps_track").insert(legacyTrackRecord));
-  }
   // Surface storage failures instead of reporting success on a dropped ping.
   if (trackErr) {
     console.error("GPS ping: failed to insert gps_track:", trackErr);
@@ -200,55 +196,9 @@ router.post("/api/gps/ping", requireAnyAuth, async (req, res) => {
     .eq("id", vehicleId);
   if (vehErr) console.error("GPS ping: failed to update vehicle last position:", vehErr);
 
-  let arrivalStatus: string | null = null;
-
-  if (dispatchId && dispatch) {
-    if (dispatch.status === "In Transit" && !dispatch.arrived_at) {
-      const { data: camp } = await supa
-        .from("campaigns")
-        .select("distribution_site_id, district_id")
-        .eq("id", dispatch.campaign_id)
-        .single();
-
-      let destLat: number | null = null;
-      let destLng: number | null = null;
-      let geofenceRadius = 500;
-
-      if (camp?.distribution_site_id) {
-        const { data: site } = await supa
-          .from("distribution_sites")
-          .select("latitude, longitude, geofence_radius, district_id")
-          .eq("id", camp.distribution_site_id)
-          .single();
-        destLat = site?.latitude ?? null;
-        destLng = site?.longitude ?? null;
-        geofenceRadius = site?.geofence_radius ?? 500;
-
-        if (destLat == null || destLng == null) {
-          const distId = site?.district_id ?? camp?.district_id ?? null;
-          const dc = districtCoords(distId);
-          if (dc) { destLat = destLat ?? dc.lat; destLng = destLng ?? dc.lng; }
-        }
-      } else if (camp?.district_id) {
-        const dc = districtCoords(camp.district_id);
-        if (dc) { destLat = dc.lat; destLng = dc.lng; geofenceRadius = DISTRICT_GEOFENCE_RADIUS_M; }
-      }
-
-      if (destLat != null && destLng != null) {
-        const distM = haversineMeters(lat, lng, destLat, destLng);
-        if (distM <= geofenceRadius) {
-          await supa
-            .from("dispatches")
-            .update({ arrived_at: new Date().toISOString(), status: "Arrived", updated_at: new Date().toISOString() })
-            .eq("id", dispatchId)
-            .is("arrived_at", null);
-          arrivalStatus = "arrived";
-        }
-      }
-    }
-  }
-
-  res.json({ success: true, arrivalStatus });
+  // Mobile GPS is supporting evidence only. A dispatch becomes Arrived only
+  // after the database records a fresh, in-zone hardware-tracker point.
+  res.json({ success: true, arrivalStatus: null });
 });
 
 // ── POST /api/gps/retranslator ───────────────────────────────────────────────
@@ -354,11 +304,7 @@ router.post("/api/gps/retranslator", async (req, res) => {
       source:      "hardware",
       recorded_at: recordedIso,
     };
-    let { error: insErr } = await supa.from("gps_track").insert(trackRecord);
-    if (insErr && /source/i.test(insErr.message) && /column|schema cache/i.test(insErr.message)) {
-      const { source: _source, ...legacyTrackRecord } = trackRecord;
-      ({ error: insErr } = await supa.from("gps_track").insert(legacyTrackRecord));
-    }
+    const { error: insErr } = await supa.from("gps_track").insert(trackRecord);
     if (insErr) { console.error("GPS retranslator: insert failed:", insErr); skipped.push(`${deviceId}: store failed`); continue; }
 
     await supa.from("vehicles")
