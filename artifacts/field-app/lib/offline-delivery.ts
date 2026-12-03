@@ -25,6 +25,44 @@ export interface OfflineDispatchPack {
     maximumAccuracyM: number;
   };
   credentials: OfflineCredentialRecord[];
+  // Optional for packs downloaded before coverage metadata was introduced.
+  assignedFarmerIds?: number[];
+}
+
+export const CREDENTIAL_EXPIRY_WARNING_MS = 24 * 60 * 60 * 1000;
+
+function isUsableCredential(credential: OfflineCredentialRecord, now: number): boolean {
+  return (credential.method === "offline_qr" || credential.method === "offline_pin")
+    && /^[a-f0-9]{64}$/i.test(credential.token_hash)
+    && Date.parse(credential.expires_at) > now;
+}
+
+/** Count beneficiaries, not QR/PIN rows. Never infer assignments from proofs:
+ * an empty or legacy pack cannot establish that everybody is covered.
+ */
+export function summarizeOfflineCredentials(pack: OfflineDispatchPack, now = Date.now()) {
+  const assigned = pack.assignedFarmerIds
+    ? new Set(pack.assignedFarmerIds.map(Number))
+    : null;
+  const relevant = pack.credentials.filter(credential =>
+    !assigned || assigned.has(Number(credential.farmer_id)));
+  const usable = relevant.filter(credential => isUsableCredential(credential, now));
+  const expired = relevant.map(credential => Date.parse(credential.expires_at))
+    .filter(expiry => Number.isFinite(expiry) && expiry <= now);
+  const covered = new Set(usable.map(credential => Number(credential.farmer_id))).size;
+  const nextExpiry = usable.length
+    ? Math.min(...usable.map(credential => Date.parse(credential.expires_at)))
+    : null;
+  return {
+    assigned: assigned?.size ?? null,
+    covered,
+    missing: assigned ? assigned.size - covered : null,
+    usableCredentials: usable.length,
+    expiredCredentials: expired.length,
+    lastExpiredAt: expired.length ? Math.max(...expired) : null,
+    nextExpiry,
+    expiresSoon: nextExpiry !== null && nextExpiry - now <= CREDENTIAL_EXPIRY_WARNING_MS,
+  };
 }
 
 const keyFor = (dispatchId: number) => `@offline_dispatch_pack:${dispatchId}`;
@@ -120,7 +158,7 @@ export function matchOfflineCredential(
   return pack.credentials.find((credential) =>
     Number(credential.farmer_id) === farmerId
     && credential.token_hash === digest
-    && Date.parse(credential.expires_at) > now,
+    && isUsableCredential(credential, now),
   ) ?? null;
 }
 

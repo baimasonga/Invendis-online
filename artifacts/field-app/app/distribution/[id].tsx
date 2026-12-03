@@ -1,11 +1,12 @@
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useQuery } from "@tanstack/react-query";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import React, { useCallback, useEffect, useRef } from "react";
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   Platform,
   RefreshControl,
   ScrollView,
@@ -20,7 +21,7 @@ import { EmptyState } from "@/components/EmptyState";
 import { useAuth } from "@/context/AuthContext";
 import { useColors } from "@/hooks/useColors";
 import { getDispatch, getOfflineDispatchPack, listPoDs, pingGps, submitArrivalEvidence, farmerDisplayName } from "@/lib/api";
-import { appendArrivalFix, cacheOfflinePack, clearArrivalCapture, isLocalArrivalConfirmed, loadArrivalCapture, loadOfflinePack } from "@/lib/offline-delivery";
+import { appendArrivalFix, clearArrivalCapture, isLocalArrivalConfirmed, loadArrivalCapture, loadOfflinePack, sha256, summarizeOfflineCredentials, type OfflineDispatchPack } from "@/lib/offline-delivery";
 
 // ── GPS helper ────────────────────────────────────────────────────────────────
 
@@ -84,7 +85,8 @@ export default function DistributionDetailScreen() {
   const pingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [gpsUnavailable, setGpsUnavailable] = React.useState(false);
   const [localArrivalReady, setLocalArrivalReady] = React.useState(false);
-  const [offlinePackReady, setOfflinePackReady] = React.useState(false);
+  const [cachedPack, setCachedPack] = React.useState<OfflineDispatchPack | null>(null);
+  const [credentialNow, setCredentialNow] = React.useState(Date.now);
 
   const dispatchQ = useQuery({
     queryKey: ["dispatch", dispatchId],
@@ -103,24 +105,46 @@ export default function DistributionDetailScreen() {
   const pods = podsQ.data?.data ?? [];
   const bottomPad = Platform.OS === "web" ? 34 : insets.bottom;
 
+  const offlinePackQ = useQuery({
+    queryKey: ["offline-pack", dispatchId, token ? sha256(token) : null],
+    queryFn: () => getOfflineDispatchPack(token!, dispatchId),
+    networkMode: "always",
+    enabled: !!token && !!dispatchId,
+    retry: false,
+  });
+  const savedPack = offlinePackQ.data ?? (cachedPack?.dispatchId === dispatchId ? cachedPack : null);
+  const credentialStatus = savedPack ? summarizeOfflineCredentials(savedPack, credentialNow) : null;
+  const packWarning = !credentialStatus || credentialStatus.assigned === null
+    || credentialStatus.covered === 0 || !!credentialStatus.missing || credentialStatus.expiresSoon;
+  const packColor = packWarning ? colors.warning : colors.success;
+
+  // Recalculate at the next expiry (including while this screen stays open),
+  // and on return from background/navigation. Readiness is never a saved flag.
+  useEffect(() => {
+    const delay = credentialStatus?.nextExpiry
+      ? Math.max(1, Math.min(60_000, credentialStatus.nextExpiry - Date.now()))
+      : 60_000;
+    const timer = setTimeout(() => setCredentialNow(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [credentialNow, credentialStatus?.nextExpiry]);
+  useFocusEffect(useCallback(() => { setCredentialNow(Date.now()); }, []));
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", state => {
+      if (state === "active") setCredentialNow(Date.now());
+    });
+    return () => subscription.remove();
+  }, []);
+
   useEffect(() => {
     if (!token || !dispatchId) return;
     let active = true;
-    setOfflinePackReady(false);
+    setCachedPack(null);
     setLocalArrivalReady(false);
-    getOfflineDispatchPack(token, dispatchId).then(async pack => {
-      await cacheOfflinePack(pack);
-      if (active) setOfflinePackReady(true);
-    }).catch(() => {
-      // Older packs did not include a persisted manifest. Do not promise offline
-      // readiness unless the session-scoped manifest can actually be reopened.
-      Promise.all([loadOfflinePack(dispatchId), getDispatch(token, dispatchId)])
-        .then(([pack]) => { if (active) setOfflinePackReady(!!pack); })
-        .catch(() => { if (active) setOfflinePackReady(false); });
-    });
     Promise.all([loadOfflinePack(dispatchId), loadArrivalCapture(dispatchId)])
       .then(([pack, capture]) => {
-        if (active && pack && capture) setLocalArrivalReady(isLocalArrivalConfirmed(pack, capture));
+        if (!active) return;
+        setCachedPack(pack);
+        if (pack && capture) setLocalArrivalReady(isLocalArrivalConfirmed(pack, capture));
       })
       .catch(() => {});
     return () => { active = false; };
@@ -206,7 +230,7 @@ export default function DistributionDetailScreen() {
       refreshControl={
         <RefreshControl
           refreshing={dispatchQ.isLoading}
-          onRefresh={() => { dispatchQ.refetch(); podsQ.refetch(); }}
+          onRefresh={() => { dispatchQ.refetch(); podsQ.refetch(); offlinePackQ.refetch(); }}
           tintColor={colors.primary}
         />
       }
@@ -258,11 +282,59 @@ export default function DistributionDetailScreen() {
         </View>
       </View>
 
+      <View style={[styles.offlineCard, { borderColor: packColor + "60", backgroundColor: packColor + "10" }]}>
+        <Text style={[styles.arrivedTitle, { color: packColor }]}>Offline verification before departure</Text>
+        {savedPack && credentialStatus ? (
+          <>
+            <Text style={{ color: colors.foreground }}>
+              Manifest and verification pack saved. Downloaded {new Date(savedPack.generatedAt).toLocaleString()}.
+            </Text>
+            <Text style={{ color: packColor }}>
+              {credentialStatus.assigned === null
+                ? `${credentialStatus.covered} beneficiaries have usable credentials; assigned coverage is unknown. Download an updated pack.`
+                : `${credentialStatus.covered} of ${credentialStatus.assigned} assigned beneficiaries have usable offline credentials.`}
+            </Text>
+            {credentialStatus.assigned === 0 ? (
+              <Text style={{ color: packColor }}>No beneficiaries are currently assigned for delivery.</Text>
+            ) : credentialStatus.covered === 0 ? (
+              <Text style={{ color: colors.warning }}>Warning: this pack has no usable credentials for assigned beneficiaries. Offline verification is unavailable. Refresh before departure; if still empty, ask a manager to issue new credentials.</Text>
+            ) : credentialStatus.missing ? (
+              <Text style={{ color: colors.warning }}>{credentialStatus.missing} beneficiaries cannot be verified offline. Refresh before departure or ask a manager to issue credentials.</Text>
+            ) : null}
+            {credentialStatus.nextExpiry !== null ? (
+              <Text style={{ color: packColor }}>
+                Next credential expiry: {new Date(credentialStatus.nextExpiry).toLocaleString()}.
+                {credentialStatus.expiresSoon ? " Warning: expires within 24 hours. Refresh before departure; a manager must renew expiring credentials." : ""}
+              </Text>
+            ) : null}
+            {credentialStatus.lastExpiredAt !== null ? (
+              <Text style={{ color: colors.warning }}>
+                {credentialStatus.expiredCredentials} credentials expired. Most recent expiry: {new Date(credentialStatus.lastExpiredAt).toLocaleString()}.
+              </Text>
+            ) : null}
+            <Text style={{ color: colors.mutedForeground }}>Expired credentials cannot be used. Downloading a pack does not extend credential validity.</Text>
+          </>
+        ) : (
+          <Text style={{ color: colors.warning }}>Connect before departure to download the manifest and offline verification credentials.</Text>
+        )}
+        {offlinePackQ.isError ? (
+          <Text accessibilityRole="alert" style={{ color: colors.destructive }}>
+            Download failed: {offlinePackQ.error instanceof Error ? offlinePackQ.error.message : "Unable to save the offline pack."}
+            {savedPack ? " The previously saved pack is still shown; it was not refreshed." : " No offline pack was saved."}
+          </Text>
+        ) : null}
+        <TouchableOpacity
+          accessibilityRole="button"
+          accessibilityState={{ disabled: offlinePackQ.isFetching, busy: offlinePackQ.isFetching }}
+          disabled={offlinePackQ.isFetching}
+          onPress={() => { setCredentialNow(Date.now()); offlinePackQ.refetch(); }}
+          style={[styles.offlineButton, { backgroundColor: colors.primary, opacity: offlinePackQ.isFetching ? 0.6 : 1 }]}
+        >
+          {offlinePackQ.isFetching ? <ActivityIndicator size="small" color="#fff" /> : <Feather name="download-cloud" size={16} color="#fff" />}
+          <Text style={styles.recordBtnText}>{offlinePackQ.isFetching ? "Downloading…" : savedPack ? "Refresh offline pack" : "Download offline pack"}</Text>
+        </TouchableOpacity>
+      </View>
       {/* Arrival banner */}
-      <Text style={{ color: offlinePackReady ? colors.success : colors.warning, marginBottom: 12 }}>
-        {offlinePackReady ? "Manifest and verification pack saved for offline use."
-          : "Connect before departure to save the manifest and offline verification pack."}
-      </Text>
       {isArrived && (
         <View style={[styles.arrivedBanner, { backgroundColor: colors.success + "18", borderColor: colors.success + "40" }]}>
           <View style={[styles.arrivedIcon, { backgroundColor: colors.success + "25" }]}>
@@ -420,6 +492,8 @@ const styles = StyleSheet.create({
   root: { flex: 1 },
   content: { gap: 16, padding: 16 },
   center: { flex: 1, alignItems: "center", justifyContent: "center" },
+  offlineCard: { padding: 14, borderRadius: 10, borderWidth: 1, gap: 10 },
+  offlineButton: { minHeight: 44, padding: 10, borderRadius: 8, flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 8 },
   // Info card
   infoCard: { padding: 20, borderRadius: 12, gap: 6 },
   infoRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },

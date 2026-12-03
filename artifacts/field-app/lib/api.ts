@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { createDispatchLoader, NetworkUnavailableError } from "./dispatch-cache";
-import { sha256 } from "./offline-delivery";
+import { cacheOfflinePack, sha256, type OfflineDispatchPack } from "./offline-delivery";
+export type { OfflineDispatchPack } from "./offline-delivery";
 
 const getBase = () => {
   const domain = process.env.EXPO_PUBLIC_DOMAIN;
@@ -228,21 +229,12 @@ export interface GpsPingResult {
   arrivalStatus: "arrived" | null;
 }
 
-export interface OfflineDispatchPack {
-  version: 1;
-  generatedAt: string;
-  dispatchId: number;
-  vehicleId: number | null;
-  destination: { id: number; name: string; latitude: number; longitude: number; geofenceRadiusM: number } | null;
-  arrivalPolicy: { minimumFixes: number; minimumDwellSeconds: number; maximumAccuracyM: number };
-  credentials: Array<{ farmer_id: number; token_hash: string; method: "offline_qr" | "offline_pin"; expires_at: string }>;
-}
-
 export const getOfflineDispatchPack = async (token: string, dispatchId: number) => {
   const [pack] = await Promise.all([
     apiFetch<OfflineDispatchPack>(`/dispatch/${dispatchId}/offline-pack`, token),
     getDispatch(token, dispatchId),
   ]);
+  await cacheOfflinePack(pack);
   return pack;
 };
 

@@ -31,6 +31,21 @@ test("server and mobile expose the offline-first contract", () => {
   assert.match(mobile, /pendingFacePhotoUri/);
 });
 
+test("pack coverage uses all deliverable campaign beneficiaries and exposes refresh errors", () => {
+  const route = read("artifacts/api-server/src/routes/offline-delivery.ts");
+  const screen = read("artifacts/field-app/app/distribution/[id].tsx");
+  assert.match(route, /assignedFarmerIds: \[\.\.\.assignedFarmerIds\]/);
+  assert.match(route, /\.range\(offset, offset \+ pageSize - 1\)/);
+  assert.match(route, /\.in\("status", DELIVERABLE_ALLOCATION_STATUSES\)/);
+  assert.match(screen, /Refresh offline pack/);
+  assert.match(screen, /Download offline pack/);
+  assert.match(screen, /offlinePackQ\.isError/);
+  assert.match(screen, /previously saved pack is still shown/);
+  assert.match(screen, /has no usable credentials/);
+  assert.match(screen, /within 24 hours/);
+  assert.match(screen, /AppState\.addEventListener/);
+});
+
 test("hardware tracking is the authoritative arrival source", () => {
   const migration = read("supabase/migrations/20260910130000_hardware_arrival_corroboration.sql");
   const gps = read("artifacts/api-server/src/routes/gps.ts");

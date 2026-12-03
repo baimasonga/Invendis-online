@@ -112,6 +112,21 @@ router.get("/api/dispatch/:id/offline-pack", requireAnyAuth, requireRoleIfJwt(..
   const dispatch = await loadDispatchForRequest(req, dispatchId);
   if (!dispatch) { res.status(404).json({ error: "Dispatch not found or outside your scope" }); return; }
   const destination = await preciseDestination(dispatch);
+  // A beneficiary may have several allocation rows. Page through all rows so
+  // coverage does not silently become "complete" at PostgREST's row limit.
+  const assignedFarmerIds = new Set<number>();
+  const pageSize = 500;
+  for (let offset = 0; ; offset += pageSize) {
+    const { data: allocations, error: allocationError } = await supa.from("allocations")
+      .select("id,farmer_id")
+      .eq("campaign_id", dispatch.campaign_id)
+      .in("status", DELIVERABLE_ALLOCATION_STATUSES)
+      .order("id")
+      .range(offset, offset + pageSize - 1);
+    if (allocationError) { res.status(500).json({ error: allocationError.message }); return; }
+    for (const allocation of allocations ?? []) assignedFarmerIds.add(Number(allocation.farmer_id));
+    if ((allocations?.length ?? 0) < pageSize) break;
+  }
   const { data: proofs, error } = await supa.from("pod_verification_proofs")
     .select("farmer_id,token_hash,method,expires_at")
     .eq("dispatch_id", dispatchId)
@@ -126,6 +141,7 @@ router.get("/api/dispatch/:id/offline-pack", requireAnyAuth, requireRoleIfJwt(..
     vehicleId: dispatch.vehicle_id,
     destination,
     arrivalPolicy: OFFLINE_ARRIVAL_POLICY,
+    assignedFarmerIds: [...assignedFarmerIds],
     credentials: proofs ?? [],
   });
 });
