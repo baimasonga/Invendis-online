@@ -11,21 +11,25 @@ id = "rESsvndBKVRt5_DzsBihz"
 uri = "file://docs/user-manual.md"
 type = "text"
 title = "Invendis User Manual — Scenario-Based Testing Guide"
+logical_id = "166dc532-931e-409c-8370-8b8db31e9ef4"
 
 [[outputs]]
 id = "hHNwAE1t9kJT2U_eVArIJ"
 uri = "file://user-manual.md"
 type = "text"
 title = "Invendis User Manual"
+logical_id = "3c822f46-3e0b-4041-aa18-1ba4ec00e81b"
 
 [[outputs]]
 id = "zq5jsZcuInODI7a6cdAi8"
 uri = "file://docs/user-manual.txt"
 type = "text"
 title = "Invendis User Manual"
+logical_id = "89e3bd7d-f865-431d-8aec-ad0b01466ae9"
 
 [[outputs]]
 id = "jTp1zHfgXrYqF1AZXMfMH"
 uri = "file://docs/user-manual.zip"
 type = "unspecified"
 title = "Invendis User Manual (HTML + Screenshots)"
+logical_id = "439dda74-b961-4bba-9718-423c9df7f512"
