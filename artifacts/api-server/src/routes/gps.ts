@@ -3,6 +3,8 @@ import { requireAnyAuth } from "../lib/auth.js";
 import { supa } from "../lib/supabase.js";
 import { districtCoords, DISTRICT_GEOFENCE_RADIUS_M } from "../lib/district-coords.js";
 import type { Request } from "express";
+import { getDispatchRequester } from "../lib/dispatch-auth.js";
+import { parseHardwareTimestamp } from "../lib/gps-ingestion.js";
 
 const router = Router();
 const GPS_MANAGEMENT_ROLES = new Set(["admin", "projectmanager", "warehousemanager"]);
@@ -13,31 +15,7 @@ function isGpsManager(requester: GpsRequester): boolean {
   return GPS_MANAGEMENT_ROLES.has(requester.role.toLowerCase());
 }
 
-async function getGpsRequester(req: Request): Promise<GpsRequester> {
-  if (req.user) {
-    return {
-      role: req.user.role,
-      userId: req.user.userId,
-      districtId: req.user.districtId ?? null,
-    };
-  }
-
-  // Supabase-authenticated portal users do not carry the legacy integer user ID
-  // in their token. Resolve it from the existing users table so assignment and
-  // district checks work the same way for both authentication methods.
-  const role = req.supabaseUser?.role ?? "";
-  if (!req.supabaseUser?.email) return { role, userId: null, districtId: null };
-  const { data } = await supa
-    .from("users")
-    .select("id,district_id")
-    .eq("email", req.supabaseUser.email)
-    .maybeSingle();
-  return {
-    role,
-    userId: (data as any)?.id ?? null,
-    districtId: (data as any)?.district_id ?? null,
-  };
-}
+const getGpsRequester = getDispatchRequester;
 
 async function readableDispatchIds(req: Request, vehicleId: number): Promise<number[] | null> {
   const requester = await getGpsRequester(req);
@@ -191,10 +169,8 @@ router.post("/api/gps/ping", requireAnyAuth, async (req, res) => {
     return;
   }
 
-  const { error: vehErr } = await supa.from("vehicles")
-    .update({ last_latitude: lat, last_longitude: lng, last_ping: new Date().toISOString() })
-    .eq("id", vehicleId);
-  if (vehErr) console.error("GPS ping: failed to update vehicle last position:", vehErr);
+  // Phone positions stay in gps_track as mobile evidence. Only the hardware
+  // ingestion trigger may update the fleet position and hardware watermark.
 
   // Mobile GPS is supporting evidence only. A dispatch becomes Arrived only
   // after the database records a fresh, in-zone hardware-tracker point.
@@ -274,7 +250,7 @@ router.post("/api/gps/retranslator", async (req, res) => {
       .from("dispatches")
       .select("id")
       .eq("vehicle_id", vehicleId)
-      .eq("status", "In Transit")
+      .in("status", ["In Transit", "Arrived"])
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -284,14 +260,8 @@ router.post("/api/gps/retranslator", async (req, res) => {
       return v == null || !Number.isFinite(n) ? null : n;
     };
     const recordedAt = e?.recordedAt ?? e?.recorded_at ?? e?.timestamp ?? e?.time;
-    const recordedIso = (() => {
-      if (recordedAt == null) return new Date().toISOString();
-      // Unix seconds or ms, or an ISO string.
-      const n = Number(recordedAt);
-      if (Number.isFinite(n) && n > 0) return new Date(n > 1e12 ? n : n * 1000).toISOString();
-      const d = new Date(String(recordedAt));
-      return isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
-    })();
+    const recordedIso = parseHardwareTimestamp(recordedAt);
+    if (!recordedIso) { skipped.push(`${deviceId}: missing or invalid timestamp`); continue; }
 
     const trackRecord = {
       vehicle_id:  vehicleId,
@@ -306,10 +276,6 @@ router.post("/api/gps/retranslator", async (req, res) => {
     };
     const { error: insErr } = await supa.from("gps_track").insert(trackRecord);
     if (insErr) { console.error("GPS retranslator: insert failed:", insErr); skipped.push(`${deviceId}: store failed`); continue; }
-
-    await supa.from("vehicles")
-      .update({ last_latitude: lat, last_longitude: lng, last_ping: recordedIso })
-      .eq("id", vehicleId);
 
     accepted++;
   }

@@ -36,4 +36,6 @@ test("allocation entitlement SQL regression suite", { timeout: 300_000 }, (t) =>
   // Guard the two findings this suite exists to keep fixed.
   assert.match(run.stdout, /ok {2}reservation sums entitlements/);
   assert.match(run.stdout, /ok {2}an inactive approver is refused/);
+  assert.match(run.stdout, /ok {2}phone location cannot advance the hardware watermark or fleet position/);
+  assert.match(run.stdout, /ok {2}a PoD captured after arrival still matches the live hardware tracker/);
 });

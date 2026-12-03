@@ -24,6 +24,7 @@ import { sendSms } from "../lib/sms.js";
 import { canReadDispatch, getDispatchReadScope } from "../lib/dispatch-auth.js";
 import { assessVehicleGpsMatch } from "../lib/pod-gps.js";
 import { verifyOfflineVoucher } from "../lib/offline-delivery.js";
+import { syncVerificationStatus as assessSyncVerificationStatus } from "../lib/sync-verification.js";
 
 const OPERATIONAL_ROLES = [
   "FieldOfficer",
@@ -902,7 +903,7 @@ router.post(
     }
     if (!arrivalEvidence && !existingOfflineSubmission && typeof raw.arrivalEvidenceKey === "string" && raw.arrivalEvidenceKey.trim()) {
       const { data } = await supa.from("dispatch_arrival_evidence")
-        .select("id,verification_status")
+        .select("id,verification_status,source")
         .eq("evidence_key", raw.arrivalEvidenceKey.trim())
         .eq("dispatch_id", body.dispatch_id)
         .maybeSingle();
@@ -953,15 +954,7 @@ router.post(
         vehicleGpsStatus,
     };
 
-    const usedOfflineCredential = beneficiaryVerificationMethod === "offline_qr"
-      || beneficiaryVerificationMethod === "offline_pin";
-    const syncVerificationStatus = beneficiaryVerificationMethod === "supervisor_exception"
-      ? "Needs Review"
-      : usedOfflineCredential && arrivalEvidence?.verification_status === "GPS Verified"
-        ? "Verified After Sync"
-        : usedOfflineCredential
-          ? "Needs Review"
-          : "Verified Online";
+    const syncVerificationStatus = assessSyncVerificationStatus(beneficiaryVerificationMethod, arrivalEvidence);
     const verificationPatch = existingOfflineSubmission ? {
       beneficiary_verification_method: existingOfflineSubmission.beneficiary_verification_method,
       sync_verification_status: existingOfflineSubmission.sync_verification_status,

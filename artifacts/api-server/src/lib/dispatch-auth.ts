@@ -1,51 +1,28 @@
 import type { Request } from "express";
 import { supa } from "./supabase.js";
 import { isDispatchInScope, type DispatchReadScope } from "./dispatch-scope.js";
+import { resolveDispatchRequester } from "./dispatch-requester.js";
 
 const DISPATCH_MANAGEMENT_ROLES = new Set(["admin", "projectmanager", "warehousemanager"]);
 
 export type { DispatchReadScope } from "./dispatch-scope.js";
 
-async function requester(req: Request): Promise<{ role: string; userId: number | null; districtId: number | null }> {
-  if (req.user) {
-    return {
-      role: req.user.role.toLowerCase(),
-      userId: req.user.userId,
-      districtId: req.user.districtId ?? null,
-    };
-  }
-
-  if (!req.supabaseUser?.id) return { role: "", userId: null, districtId: null };
-  // The portal profile is the authority for Supabase users. In particular, do
-  // not use a potentially stale legacy users.district_id for district scope.
-  const { data: profile } = await supa
-    .from("profiles")
-    .select("role,district_id")
-    .eq("id", req.supabaseUser.id)
-    .maybeSingle();
-  const role = ((profile as any)?.role ?? req.supabaseUser.role ?? "").toLowerCase();
-  const districtId = (profile as any)?.district_id ?? null;
-
-  // Only FieldOfficer assignment checks need the legacy integer user ID.
-  // Avoid resolving it for management and district-scoped portal users.
-  if (role !== "fieldofficer" || !req.supabaseUser.email) {
-    return { role, userId: null, districtId };
-  }
-  const { data } = await supa
-    .from("users")
-    .select("id")
-    .eq("email", req.supabaseUser.email)
-    .maybeSingle();
-  return {
-    role,
-    userId: (data as any)?.id ?? null,
-    districtId,
-  };
+export async function getDispatchRequester(req: Request): Promise<{ role: string; userId: number | null; districtId: number | null }> {
+  return resolveDispatchRequester(req, {
+    async profile(id) {
+      const { data } = await supa.from("profiles").select("role,district_id").eq("id", id).maybeSingle();
+      return data;
+    },
+    async operationalUserId(email) {
+      const { data } = await supa.from("users").select("id").eq("email", email).maybeSingle();
+      return data?.id ?? null;
+    },
+  });
 }
 
 /** Resolve the dispatch records a request may read for either auth mechanism. */
 export async function getDispatchReadScope(req: Request): Promise<DispatchReadScope> {
-  const actor = await requester(req);
+  const actor = await getDispatchRequester(req);
   if (DISPATCH_MANAGEMENT_ROLES.has(actor.role)) return { unrestricted: true };
   if (actor.role === "fieldofficer") {
     return actor.userId == null ? { unrestricted: false, fieldOfficerId: -1 } : { unrestricted: false, fieldOfficerId: actor.userId };

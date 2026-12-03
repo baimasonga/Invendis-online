@@ -84,10 +84,12 @@ export default function DistributionDetailScreen() {
   const pingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [gpsUnavailable, setGpsUnavailable] = React.useState(false);
   const [localArrivalReady, setLocalArrivalReady] = React.useState(false);
+  const [offlinePackReady, setOfflinePackReady] = React.useState(false);
 
   const dispatchQ = useQuery({
     queryKey: ["dispatch", dispatchId],
     queryFn: () => getDispatch(token!, dispatchId),
+    networkMode: "always",
     enabled: !!token && !!dispatchId,
   });
 
@@ -103,10 +105,25 @@ export default function DistributionDetailScreen() {
 
   useEffect(() => {
     if (!token || !dispatchId) return;
-    getOfflineDispatchPack(token, dispatchId).then(cacheOfflinePack).catch(() => {});
+    let active = true;
+    setOfflinePackReady(false);
+    setLocalArrivalReady(false);
+    getOfflineDispatchPack(token, dispatchId).then(async pack => {
+      await cacheOfflinePack(pack);
+      if (active) setOfflinePackReady(true);
+    }).catch(() => {
+      // Older packs did not include a persisted manifest. Do not promise offline
+      // readiness unless the session-scoped manifest can actually be reopened.
+      Promise.all([loadOfflinePack(dispatchId), getDispatch(token, dispatchId)])
+        .then(([pack]) => { if (active) setOfflinePackReady(!!pack); })
+        .catch(() => { if (active) setOfflinePackReady(false); });
+    });
     Promise.all([loadOfflinePack(dispatchId), loadArrivalCapture(dispatchId)])
-      .then(([pack, capture]) => { if (pack && capture) setLocalArrivalReady(isLocalArrivalConfirmed(pack, capture)); })
+      .then(([pack, capture]) => {
+        if (active && pack && capture) setLocalArrivalReady(isLocalArrivalConfirmed(pack, capture));
+      })
       .catch(() => {});
+    return () => { active = false; };
   }, [token, dispatchId]);
 
   // ── GPS ping logic ──────────────────────────────────────────────────────────
@@ -242,6 +259,10 @@ export default function DistributionDetailScreen() {
       </View>
 
       {/* Arrival banner */}
+      <Text style={{ color: offlinePackReady ? colors.success : colors.warning, marginBottom: 12 }}>
+        {offlinePackReady ? "Manifest and verification pack saved for offline use."
+          : "Connect before departure to save the manifest and offline verification pack."}
+      </Text>
       {isArrived && (
         <View style={[styles.arrivedBanner, { backgroundColor: colors.success + "18", borderColor: colors.success + "40" }]}>
           <View style={[styles.arrivedIcon, { backgroundColor: colors.success + "25" }]}>

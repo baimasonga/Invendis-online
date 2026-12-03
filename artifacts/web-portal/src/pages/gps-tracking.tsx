@@ -14,6 +14,7 @@ import {
   Satellite, PlugZap,
 } from "lucide-react";
 import { escapeHtml } from "@/lib/utils";
+import { getArrivalStatus, getSignalTier, type ArrivalStatus } from "@/lib/tracking-status";
 
 declare global {
   interface Window { L: any; }
@@ -30,21 +31,6 @@ function formatAgo(dateStr: string | null | undefined): string {
   const hrs = Math.floor(mins / 60);
   if (hrs < 24)  return `${hrs}h ago`;
   return `${Math.floor(hrs / 24)}d ago`;
-}
-
-// A position hours old and one eight months old are not the same fact, so
-// "dormant" separates a unit that has genuinely stopped reporting from one that
-// is merely between pings. Without it, long-dead trackers sit in the list
-// looking like current positions.
-const DORMANT_AFTER_DAYS = 7;
-
-function getSignalTier(lastPing: string | null | undefined): "live" | "recent" | "stale" | "dormant" | "offline" {
-  if (!lastPing) return "offline";
-  const mins = (Date.now() - new Date(lastPing).getTime()) / 60000;
-  if (mins < 5)  return "live";
-  if (mins < 30) return "recent";
-  if (mins < DORMANT_AFTER_DAYS * 24 * 60) return "stale";
-  return "dormant";
 }
 
 const SIGNAL_CONFIG = {
@@ -67,34 +53,9 @@ function SignalBadge({ lastPing }: { lastPing: string | null | undefined }) {
   );
 }
 
-type ArrivalStatus =
-  | "arrived" | "en_route" | "signal_lost" | "no_destination"
-  | "no_signal" | "setup_required" | "idle" | "dormant";
-
-// Ordered by what an operator needs to act on. The previous version could never
-// reach "not_reached": it required tier === "offline", which only happens when
-// lastPing is null — a case already returned as "no_signal" on the line above.
-// A vehicle that went dark mid-delivery therefore read "En Route" indefinitely,
-// which is the single most important thing this page should surface.
-function getArrivalStatus(v: any): ArrivalStatus {
-  const tier = getSignalTier(v.lastPing);
-
-  // Idle fleet: tracked, but not currently carrying a delivery.
-  if (v.hasActiveDispatch === false) {
-    if (v.hasTracker === false) return "setup_required";
-    return tier === "dormant" ? "dormant" : "idle";
-  }
-
-  if (v.arrivedAt || v.withinGeofence === true) return "arrived";
-  if (v.lastPing == null || v.lastLatitude == null) return "no_signal";
-  // Dispatched but the signal has gone quiet — this is the attention case.
-  if (tier === "stale" || tier === "dormant") return "signal_lost";
-  if (!v.hasDestination) return "no_destination";
-  return "en_route";
-}
-
 const ARRIVAL_CONFIG: Record<ArrivalStatus, { label: string; cls: string; icon: any }> = {
   arrived:        { label: "Arrived",        cls: "bg-teal-100  text-teal-700",  icon: CheckCircle2 },
+  near_destination: { label: "Near Destination", cls: "bg-amber-100 text-amber-700", icon: MapPin },
   en_route:       { label: "En Route",       cls: "bg-blue-100  text-blue-700",  icon: Navigation   },
   signal_lost:    { label: "Signal Lost",    cls: "bg-red-100   text-red-700",   icon: AlertTriangle },
   no_destination: { label: "No Destination", cls: "bg-amber-100 text-amber-700", icon: Target       },

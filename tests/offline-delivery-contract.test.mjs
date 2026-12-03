@@ -50,7 +50,7 @@ test("hardware tracking is the authoritative arrival source", () => {
   assert.match(migration, /GRANT EXECUTE ON FUNCTION public\.record_hardware_arrival_evidence\(\)\s+TO service_role/i);
   assert.match(gps, /GPS positions may only be submitted for your assigned dispatch/i);
   assert.match(gps, /eq\("gps_device_id", deviceId\)/i);
-  assert.match(gps, /eq\("status", "In Transit"\)/i);
+  assert.match(gps, /in\("status", \["In Transit", "Arrived"\]\)/i);
   assert.match(gps, /dispatch_id:\s+\(activeDispatch as any\)\?\.id/i);
   assert.match(gps, /source:\s+"hardware"/i);
   assert.doesNotMatch(gps, /update\(\{ arrived_at: new Date\(\)\.toISOString\(\), status: "Arrived"/i);

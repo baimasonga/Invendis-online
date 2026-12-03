@@ -13,6 +13,8 @@ import { requireAnyAuth, requireRoleIfJwt } from "../lib/auth.js";
 import { supa } from "../lib/supabase.js";
 import { logAudit } from "../lib/audit.js";
 import type { Request } from "express";
+import { getDispatchRequester } from "../lib/dispatch-auth.js";
+import { syncAllVehicles } from "../lib/gpstrace.js";
 
 const router = Router();
 const GPS_MANAGEMENT_ROLES = new Set(["admin", "projectmanager", "warehousemanager"]);
@@ -39,12 +41,6 @@ async function apiGet(token: string, path: string): Promise<any> {
     throw new Error(`GPS-Trace API error ${resp.status}: ${body.slice(0, 200)}`);
   }
   return resp.json();
-}
-
-async function partnerGet(path: string): Promise<any> {
-  const token = getToken();
-  if (!token) throw new Error("GPS_TRACE_API_TOKEN is not set");
-  return apiGet(token, path);
 }
 
 interface PartnerUnit {
@@ -93,19 +89,6 @@ async function fetchTelemetry(unit: TaggedUnit): Promise<Telemetry> {
   return apiGet(unit.token, `/provider/units/${unit.id}/telemetry`);
 }
 
-/** Pick the right token + numeric unit ID from a stored deviceId. */
-function resolveDevice(deviceId: string): { token: string; unitId: string } {
-  if (deviceId.startsWith("t2-")) {
-    return { token: getToken2(), unitId: deviceId.slice(3) };
-  }
-  return { token: getToken(), unitId: deviceId };
-}
-
-// Legacy single-token helpers (used internally)
-async function fetchUnits(): Promise<PartnerUnit[]> {
-  return partnerGet("/provider/units");
-}
-
 // ── 45-second server-side cache for devices (prevents rate-limit hammering) ───
 let _devicesCache: { ts: number; payload: { configured: boolean; devices: any[]; vehicles: any[] } } | null = null;
 const DEVICES_TTL_MS = 45_000;
@@ -113,20 +96,8 @@ const DEVICES_TTL_MS = 45_000;
 function invalidateDevicesCache() { _devicesCache = null; }
 
 async function getVisibleGpsVehicleIds(req: Request): Promise<Set<number> | null> {
-  const role = (req.user?.role ?? req.supabaseUser?.role ?? "").toLowerCase();
+  const { role, userId, districtId } = await getDispatchRequester(req);
   if (GPS_MANAGEMENT_ROLES.has(role)) return null;
-
-  let userId = req.user?.userId ?? null;
-  let districtId = req.user?.districtId ?? null;
-  if (req.supabaseUser?.email) {
-    const { data: user } = await supa
-      .from("users")
-      .select("id,district_id")
-      .eq("email", req.supabaseUser.email)
-      .maybeSingle();
-    userId = (user as any)?.id ?? null;
-    districtId = (user as any)?.district_id ?? null;
-  }
 
   const { data: dispatches } = await supa
     .from("dispatches")
@@ -227,8 +198,7 @@ router.get("/api/gpstrace/devices", requireAnyAuth, async (req, res) => {
 });
 
 // ── POST /api/gpstrace/sync ───────────────────────────────────────────────────
-// Manual sync writes fleet positions. The background poller remains service-side
-// and unchanged; this endpoint is limited to the operational management roles.
+// Manual and background sync share the same validated ingestion path.
 router.post("/api/gpstrace/sync", requireAnyAuth, requireRoleIfJwt("Admin", "ProjectManager", "WarehouseManager"), async (_req, res) => {
   if (!getToken() && !getToken2()) {
     res.json({ synced: 0, message: "No GPS-Trace tokens configured" });
@@ -236,66 +206,9 @@ router.post("/api/gpstrace/sync", requireAnyAuth, requireRoleIfJwt("Admin", "Pro
   }
 
   try {
-    const { data: vehicles } = await supa
-      .from("vehicles")
-      .select("id, gps_device_id, last_ping")
-      .not("gps_device_id", "is", null)
-      .neq("gps_device_id", "");
-
-    const linkedVehicles = new Map<string, { id: number; lastPing: string | null }>();
-    for (const v of vehicles ?? []) {
-      if (v.gps_device_id) linkedVehicles.set(v.gps_device_id, { id: v.id, lastPing: v.last_ping });
-    }
-
-    const deviceIds = [...linkedVehicles.keys()];
-
-    // Fetch telemetry in parallel — each device uses the right token
-    const telResults = await Promise.allSettled(
-      deviceIds.map(deviceId => {
-        const { token, unitId } = resolveDevice(deviceId);
-        if (!token) return Promise.reject(new Error("no token"));
-        return apiGet(token, `/provider/units/${unitId}/telemetry`) as Promise<Telemetry>;
-      })
-    );
-
-    let synced = 0;
-
-    for (let i = 0; i < deviceIds.length; i++) {
-      const vehicle = linkedVehicles.get(deviceIds[i])!;
-      const result  = telResults[i];
-      if (result.status === "rejected") continue;
-
-      const tel = result.value;
-      const lat = tel["position.latitude"]?.value ?? null;
-      const lng = tel["position.longitude"]?.value ?? null;
-      const ts  = tel["position.latitude"]?.ts ?? null;
-
-      if (lat == null || lng == null || ts == null) continue;
-
-      const posTime = new Date(ts * 1000);
-      if (vehicle.lastPing && posTime <= new Date(vehicle.lastPing)) continue;
-
-      await supa.from("gps_track").insert({
-        vehicle_id:  vehicle.id,
-        dispatch_id: null,
-        latitude:    lat,
-        longitude:   lng,
-        speed:       tel["position.speed"]?.value ?? null,
-        heading:     tel["position.direction"]?.value ?? null,
-        accuracy:    null,
-        recorded_at: posTime.toISOString(),
-      });
-
-      await supa.from("vehicles").update({
-        last_latitude:  lat,
-        last_longitude: lng,
-        last_ping:      posTime.toISOString(),
-      }).eq("id", vehicle.id);
-
-      synced++;
-    }
-
-    res.json({ synced, total: deviceIds.length, linked: linkedVehicles.size });
+    const result = await syncAllVehicles({ strict: true });
+    invalidateDevicesCache();
+    res.json({ ...result, total: result.synced + result.skipped, linked: result.synced + result.skipped });
   } catch (err: any) {
     res.status(502).json({ error: err.message ?? "GPS-Trace sync failed" });
   }

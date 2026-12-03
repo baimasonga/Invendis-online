@@ -286,11 +286,13 @@ export default function ConfirmPodScreen() {
       .then((s) => setOtpEnabled(s.otpEnabled))
       .catch(() => {});
     if (!dispatchId) return;
+    let cancelled = false;
     setDispatchLoading(true);
     setDispatchLoadError(false);
     setDispatchItemsResolved(false);
     getDispatch(token, Number(dispatchId))
       .then(d => {
+        if (cancelled) return;
         const items = (d.items ?? []).filter(i => i.inputItemId != null);
         setDispatchItems(items);
         if (items.length === 0) setDispatchLoadError(true);
@@ -299,11 +301,13 @@ export default function ConfirmPodScreen() {
         setItemQtys(initial);
       })
       .catch((e) => {
+        if (cancelled) return;
         console.error("Failed to load dispatch items:", e);
         setDispatchLoadError(true);
       })
-      .finally(() => { setDispatchLoading(false); setDispatchItemsResolved(true); });
-  }, [token]);
+      .finally(() => { if (!cancelled) { setDispatchLoading(false); setDispatchItemsResolved(true); } });
+    return () => { cancelled = true; };
+  }, [token, dispatchId]);
 
   useEffect(() => {
     if (Platform.OS !== "android") return;

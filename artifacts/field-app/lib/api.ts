@@ -1,3 +1,7 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { createDispatchLoader, NetworkUnavailableError } from "./dispatch-cache";
+import { sha256 } from "./offline-delivery";
+
 const getBase = () => {
   const domain = process.env.EXPO_PUBLIC_DOMAIN;
   return `https://${domain}/api`;
@@ -21,7 +25,7 @@ export async function apiFetch<T>(
       Authorization: `Bearer ${token}`,
       ...(options.headers ?? {}),
     },
-  });
+  }).catch(() => { throw new NetworkUnavailableError("Network unavailable. Connect to download this dispatch before working offline."); });
   if (res.status === 401) {
     _unauthorizedHandler?.();
   }
@@ -166,7 +170,8 @@ export const listDispatches = (token: string, params?: Record<string, string>) =
 };
 
 export const getDispatch = (token: string, id: number) =>
-  apiFetch<Dispatch>(`/dispatch/${id}`, token);
+  createDispatchLoader(AsyncStorage, (dispatchId) =>
+    apiFetch<Dispatch>(`/dispatch/${dispatchId}`, token))(sha256(token), id);
 
 export const getDispatchByManifestCode = async (
   token: string,
@@ -233,8 +238,13 @@ export interface OfflineDispatchPack {
   credentials: Array<{ farmer_id: number; token_hash: string; method: "offline_qr" | "offline_pin"; expires_at: string }>;
 }
 
-export const getOfflineDispatchPack = (token: string, dispatchId: number) =>
-  apiFetch<OfflineDispatchPack>(`/dispatch/${dispatchId}/offline-pack`, token);
+export const getOfflineDispatchPack = async (token: string, dispatchId: number) => {
+  const [pack] = await Promise.all([
+    apiFetch<OfflineDispatchPack>(`/dispatch/${dispatchId}/offline-pack`, token),
+    getDispatch(token, dispatchId),
+  ]);
+  return pack;
+};
 
 export const submitArrivalEvidence = (
   token: string,

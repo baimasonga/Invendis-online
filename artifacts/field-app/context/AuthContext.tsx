@@ -2,6 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { z } from "zod";
 import { setUnauthorizedHandler } from "@/lib/api";
+import { DISPATCH_CACHE_PREFIX } from "@/lib/dispatch-cache";
 
 export interface AuthUser {
   id: number;
@@ -44,6 +45,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async () => {
     await AsyncStorage.removeItem(AUTH_KEY).catch(() => {});
+    const keys = await AsyncStorage.getAllKeys().catch(() => []);
+    await AsyncStorage.multiRemove(keys.filter(key => key.startsWith(DISPATCH_CACHE_PREFIX)
+      || key.startsWith("@offline_dispatch_pack:") || key.startsWith("@offline_arrival:"))).catch(() => {});
     setUser(null);
     setToken(null);
   };
