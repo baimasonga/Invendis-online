@@ -7,9 +7,9 @@ const getBase = () => {
   return `https://${domain}/api`;
 };
 
-let _unauthorizedHandler: (() => void) | null = null;
+let _unauthorizedHandler: ((requestToken: string) => void) | null = null;
 
-export function setUnauthorizedHandler(handler: () => void) {
+export function setUnauthorizedHandler(handler: (requestToken: string) => void) {
   _unauthorizedHandler = handler;
 }
 
@@ -27,12 +27,12 @@ export async function apiFetch<T>(
     },
   }).catch(() => { throw new NetworkUnavailableError("Network unavailable. Connect to download this dispatch before working offline."); });
   if (res.status === 401) {
-    _unauthorizedHandler?.();
+    _unauthorizedHandler?.(token);
   }
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: "Request failed" }));
     const serverMessage = String((err as { message?: string }).message ?? "");
-    if (res.status === 403 && /inactive|not linked to an active operational user/i.test(serverMessage)) _unauthorizedHandler?.();
+    if (res.status === 403 && /inactive|not linked to an active operational user/i.test(serverMessage)) _unauthorizedHandler?.(token);
     throw new Error((err as { error?: string; message?: string }).error ?? (err as { message?: string }).message ?? "Request failed");
   }
   return res.json() as Promise<T>;
@@ -400,9 +400,11 @@ export const bulkSyncIncidents = (token: string, incidents: IncidentSyncPayload[
     body: JSON.stringify({ incidents }),
   });
 
-export async function uploadPhotoToS3(uploadUrl: string, photoUri: string): Promise<void> {
+export async function uploadPhotoToS3(uploadUrl: string, photoUri: string, assertSession: () => void = () => {}): Promise<void> {
+  assertSession();
   const response = await fetch(photoUri);
   const blob = await response.blob();
+  assertSession();
   const putRes = await fetch(uploadUrl, {
     method: "PUT",
     headers: { "Content-Type": "image/jpeg" },
@@ -434,7 +436,9 @@ export interface PendingPodPhoto {
 export async function prepareQueuedPodMedia(
   token: string,
   payload: Record<string, unknown>,
+  assertSession: () => void = () => {},
 ): Promise<Record<string, unknown>> {
+  assertSession();
   const farmerId = Number(payload.farmerId);
   const dispatchId = Number(payload.dispatchId);
   if (!Number.isInteger(farmerId) || !Number.isInteger(dispatchId)) {
@@ -449,8 +453,11 @@ export async function prepareQueuedPodMedia(
 
   for (const photo of pendingPhotos) {
     if (!photo?.uri || !Number.isInteger(photo.index)) continue;
+    assertSession();
     const upload = await getPodPhotoUploadUrl(token, farmerId, dispatchId, photo.index);
-    await uploadPhotoToS3(upload.uploadUrl, photo.uri);
+    assertSession();
+    await uploadPhotoToS3(upload.uploadUrl, photo.uri, assertSession);
+    assertSession();
     photoKeys.push(upload.key);
     photoGpsCoords.push(photo.gps ? {
       label: photo.label,
@@ -463,10 +470,14 @@ export async function prepareQueuedPodMedia(
   let facePhotoKey = payload.facePhotoKey;
   let faceVerificationToken = payload.faceVerificationToken;
   if (typeof payload.pendingFacePhotoUri === "string" && payload.pendingFacePhotoUri) {
+    assertSession();
     const upload = await getFaceUploadUrl(token, farmerId, "delivery");
-    await uploadPhotoToS3(upload.uploadUrl, payload.pendingFacePhotoUri);
+    assertSession();
+    await uploadPhotoToS3(upload.uploadUrl, payload.pendingFacePhotoUri, assertSession);
+    assertSession();
     facePhotoKey = upload.key;
     const comparison = await compareFace(token, farmerId, upload.key, dispatchId);
+    assertSession();
     faceVerificationToken = comparison.verificationToken ?? undefined;
   }
 

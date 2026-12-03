@@ -21,7 +21,7 @@ export default function SyncScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { token } = useAuth();
-  const { queue, syncAll, clearFailed, retryItem, isSyncing, lastSync } = useOfflineQueue();
+  const { queue, syncAll, clearFailed, retryItem, isSyncing, lastSync, queueError, legacyCount } = useOfflineQueue();
   const [syncResult, setSyncResult] = useState<SyncResult | null>(null);
   const topPad = Platform.OS === "web" ? 67 : insets.top;
 
@@ -45,8 +45,12 @@ export default function SyncScreen() {
   const handleClear = () => {
     Alert.alert("Clear Failed Items", "Remove items that failed to sync?", [
       { text: "Cancel", style: "cancel" },
-      { text: "Clear", style: "destructive", onPress: clearFailed },
+      { text: "Clear", style: "destructive", onPress: () => { void clearFailed().catch(showQueueError); } },
     ]);
+  };
+
+  const showQueueError = (error: unknown) => {
+    Alert.alert("Queue Unavailable", error instanceof Error ? error.message : "Saved deliveries could not be updated.");
   };
 
   const pendingCount = queue.filter((i) => i.status === "pending").length;
@@ -63,6 +67,14 @@ export default function SyncScreen() {
           </TouchableOpacity>
         )}
       </View>
+
+      {(queueError || legacyCount > 0) && (
+        <View style={[styles.resultBanner, { borderColor: colors.warning }]}>
+          <Text style={[styles.resultDetail, { color: colors.warning }]}>
+            {queueError ?? `${legacyCount} older queued deliveries are preserved on this device but cannot be synced because their capturing officer was not recorded. Contact support to recover them; do not clear app data.`}
+          </Text>
+        </View>
+      )}
 
       {/* Stats row */}
       <View style={[styles.statsRow, { borderBottomColor: colors.border }]}>
@@ -154,7 +166,7 @@ export default function SyncScreen() {
               {item.status === "failed" && (
                 <TouchableOpacity
                   style={[styles.retryBtn, { borderColor: colors.primary + "60", borderRadius: 6 }]}
-                  onPress={() => token && retryItem(item.id, token)}
+                  onPress={() => { if (token) void retryItem(item.id, token).catch(showQueueError); }}
                   activeOpacity={0.7}
                 >
                   <Feather name="refresh-cw" size={11} color={colors.primary} />
