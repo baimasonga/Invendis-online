@@ -24,6 +24,7 @@ import gisRouter from "./gis";
 import deliveryFarmersRouter from "./delivery-farmers";
 import deliveryGuardRouter from "./delivery-guard";
 import offlineDeliveryRouter from "./offline-delivery";
+import legacyPodRecoveryRouter from "./legacy-pod-recovery";
 
 const router: IRouter = Router();
 
@@ -40,6 +41,7 @@ router.use(gpsRouter);
 router.use(gpsTraceRouter);
 router.use(deliveryGuardRouter);
 router.use(offlineDeliveryRouter);
+router.use(legacyPodRecoveryRouter);
 router.use(podRouter);
 router.use(otpRouter);
 router.use(reconciliationRouter);

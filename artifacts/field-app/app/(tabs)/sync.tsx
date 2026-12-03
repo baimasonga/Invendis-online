@@ -13,6 +13,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { EmptyState } from "@/components/EmptyState";
+import { LegacyRecoveryPanel } from "@/components/LegacyRecoveryPanel";
 import { useAuth } from "@/context/AuthContext";
 import { useOfflineQueue, type SyncResult } from "@/context/OfflineQueueContext";
 import { useColors } from "@/hooks/useColors";
@@ -71,7 +72,7 @@ export default function SyncScreen() {
       {(queueError || legacyCount > 0) && (
         <View style={[styles.resultBanner, { borderColor: colors.warning }]}>
           <Text style={[styles.resultDetail, { color: colors.warning }]}>
-            {queueError ?? `${legacyCount} older queued deliveries are preserved on this device but cannot be synced because their capturing officer was not recorded. Contact support to recover them; do not clear app data.`}
+            {queueError ?? `${legacyCount} older queued deliveries are preserved but blocked from sync. An Admin or Project Manager must verify their capturing officer in “Review older deliveries”. Do not clear app data.`}
           </Text>
         </View>
       )}
@@ -126,11 +127,14 @@ export default function SyncScreen() {
         data={queue}
         keyExtractor={(i) => i.id}
         contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 120 }]}
+        ListHeaderComponent={<LegacyRecoveryPanel />}
         ListEmptyComponent={
           <EmptyState
             icon="check-circle"
             title="Queue is empty"
-            subtitle="All PoD submissions have been synced successfully"
+            subtitle={legacyCount > 0
+              ? "No owned deliveries are ready to sync. Older deliveries still need verified recovery."
+              : "All PoD submissions have been synced successfully"}
           />
         }
         renderItem={({ item }) => (

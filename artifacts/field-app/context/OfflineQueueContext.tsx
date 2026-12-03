@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import React, { createContext, useContext, useEffect, useReducer, useState } from "react";
-import { prepareQueuedPodMedia } from "@/lib/api";
-import { createOwnedPodQueue, type QueuedPoD, type SyncResult } from "@/lib/owned-pod-queue";
+import { apiFetch, prepareQueuedPodMedia } from "@/lib/api";
+import { createOwnedPodQueue, type QueuedPoD, type SyncResult, type LegacyRecoveryReceipt } from "@/lib/owned-pod-queue";
 import { useAuth } from "./AuthContext";
 
 export type { QueuedPoD, SyncResult } from "@/lib/owned-pod-queue";
@@ -17,6 +17,11 @@ interface OfflineQueueContextType {
   lastSync: string | null;
   queueError: string | null;
   legacyCount: number;
+  reviewLegacy: () => Promise<{
+    officers: Array<{ id: number; fullName: string }>;
+    records: Array<{ index: number; recordJson: string; receipt: LegacyRecoveryReceipt | null }>;
+  }>;
+  recoverLegacy: (index: number, recordJson: string, ownerUserId: number, evidence: string, confirmed: boolean) => Promise<LegacyRecoveryReceipt>;
 }
 
 const OfflineQueueContext = createContext<OfflineQueueContextType | null>(null);
@@ -57,7 +62,12 @@ export function OfflineQueueProvider({ children }: { children: React.ReactNode }
   const { session, getSession } = useAuth();
   const [, refresh] = useReducer(n => n + 1, 0);
   const [queueError, setQueueError] = useState<string | null>(null);
-  const [store] = useState(() => createOwnedPodQueue(AsyncStorage, getSession, submitPod, refresh));
+  const [store] = useState(() => createOwnedPodQueue(AsyncStorage, getSession, submitPod, refresh, {
+    officers: token => apiFetch("/pod/legacy-recovery/officers", token),
+    verify: (token, request) => apiFetch("/pod/legacy-recovery", token, {
+      method: "POST", body: JSON.stringify(request),
+    }),
+  }));
 
   useEffect(() => {
     store.initialize().catch(error => setQueueError(error instanceof Error ? error.message : "Could not load saved deliveries."));
@@ -71,6 +81,9 @@ export function OfflineQueueProvider({ children }: { children: React.ReactNode }
       retryItem: async (id, token) => { await store.retryItem(session, id, token); },
       removeItem: id => store.remove(session, id),
       clearFailed: () => store.remove(session),
+      reviewLegacy: () => store.reviewLegacy(session),
+      recoverLegacy: (index, recordJson, ownerUserId, evidence, confirmed) =>
+        store.recoverLegacy(session, index, recordJson, ownerUserId, evidence, confirmed),
     }}>
       {children}
     </OfflineQueueContext.Provider>

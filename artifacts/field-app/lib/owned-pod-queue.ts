@@ -21,10 +21,35 @@ export interface SyncResult {
   failedItems: Array<{ id: string; farmerName: string }>;
 }
 
+export interface LegacyRecoveryReceipt {
+  auditId: number;
+  ownerUserId: number;
+  ownerName: string;
+  verifiedByUserId: number;
+  verifiedAt: string;
+  evidence: string;
+  recordJson: string;
+  index: number;
+}
+
+export interface LegacyRecoveryService {
+  officers(token: string): Promise<Array<{ id: number; fullName: string }>>;
+  verify(token: string, request: {
+    index: number; recordJson: string; ownerUserId: number; evidence: string; confirmed: boolean;
+  }): Promise<LegacyRecoveryReceipt>;
+}
+
+interface RecoveryCheckpoint {
+  receipt: LegacyRecoveryReceipt;
+  queueItemId: string;
+  importedAt: string;
+}
+
 interface QueueStore {
   version: 2;
   items: QueuedPoD[];
   lastSync: Record<string, string>;
+  recoveries?: RecoveryCheckpoint[];
 }
 
 interface Storage {
@@ -46,10 +71,11 @@ export function createOwnedPodQueue(
   currentSession: () => QueueSession | null,
   submit: (token: string, payload: Record<string, unknown>, assertSession: () => void) => Promise<void>,
   changed: () => void = () => {},
+  recovery?: LegacyRecoveryService,
 ) {
   let store: QueueStore = { version: 2, items: [], lastSync: {} };
   let loaded = false;
-  let legacyCount = 0;
+  let legacy: unknown[] = [];
   let chain: Promise<unknown> = Promise.resolve();
   let syncingSession: QueueSession | null = null;
 
@@ -83,11 +109,19 @@ export function createOwnedPodQueue(
     }
     // Never infer legacy ownership from the next login, dispatch assignment, or a token.
     // The original key (including payloads and media URIs) is retained unchanged.
-    const legacy = await storage.getItem(LEGACY_KEY);
-    if (legacy) {
-      const parsed = JSON.parse(legacy);
+    const legacyRaw = await storage.getItem(LEGACY_KEY);
+    if (legacyRaw) {
+      const parsed = JSON.parse(legacyRaw);
       if (!Array.isArray(parsed)) throw new Error("Older delivery queue cannot be read. Saved work has been preserved.");
-      legacyCount = parsed.length;
+      legacy = parsed;
+    }
+    if (store.recoveries !== undefined && (!Array.isArray(store.recoveries)
+      || store.recoveries.some(entry => !entry?.receipt
+        || !Number.isSafeInteger(entry.receipt.index) || entry.receipt.index < 0
+        || typeof entry.receipt.recordJson !== "string" || !entry.queueItemId
+        || !Number.isSafeInteger(entry.receipt.ownerUserId) || entry.receipt.ownerUserId <= 0
+        || !Number.isSafeInteger(entry.receipt.auditId) || entry.receipt.auditId <= 0))) {
+      throw new Error("Recovery history is invalid. Saved work has been preserved.");
     }
     loaded = true;
     changed();
@@ -95,7 +129,14 @@ export function createOwnedPodQueue(
 
   async function save(next: QueueStore) {
     // Publish only after durable storage succeeds. A failed write must stop sync.
-    await storage.setItem(KEY, JSON.stringify(next));
+    try {
+      await storage.setItem(KEY, JSON.stringify(next));
+    } catch (error) {
+      // Some storage failures arrive after the write committed. Reload before
+      // retrying so that an ambiguous result cannot duplicate a recovered item.
+      loaded = false;
+      throw error;
+    }
     store = next;
     changed();
   }
@@ -156,8 +197,82 @@ export function createOwnedPodQueue(
         queue: session ? store.items.filter(item => owns(item, session)) : [],
         lastSync: session ? store.lastSync[session.userId] ?? null : null,
         isSyncing: session !== null && syncingSession === session,
-        legacyCount,
+        legacyCount: legacy.filter((_, index) => !(store.recoveries ?? []).some(
+          entry => entry.receipt.index === index && entry.receipt.recordJson === JSON.stringify(legacy[index]),
+        )).length,
       };
+    },
+    async reviewLegacy(session: QueueSession | null) {
+      assertSession(session);
+      if (!recovery) throw new Error("Verified recovery is not configured.");
+      // Server authorization is required before exposing another officer's evidence.
+      const officers = await recovery.officers(session.token);
+      assertSession(session);
+      return lock(async () => {
+        await load();
+        assertSession(session);
+        return {
+          officers,
+          records: legacy.map((record, index) => ({
+            index, recordJson: JSON.stringify(record),
+            receipt: (store.recoveries ?? []).find(entry => entry.receipt.index === index)?.receipt ?? null,
+          })),
+        };
+      });
+    },
+    async recoverLegacy(session: QueueSession | null, index: number, recordJson: string,
+      ownerUserId: number, evidence: string, confirmed: boolean) {
+      assertSession(session);
+      if (!recovery) throw new Error("Verified recovery is not configured.");
+      return lock(async () => {
+        await load();
+        assertSession(session);
+        if (!Number.isSafeInteger(index) || index < 0 || index >= legacy.length
+          || JSON.stringify(legacy[index]) !== recordJson) {
+          throw new Error("The original record changed. Reload recovery before continuing.");
+        }
+        // Retain these tombstones even after sync/deletion, preventing re-import.
+        const existing = (store.recoveries ?? []).find(entry => entry.receipt.index === index);
+        if (existing) {
+          if (existing.receipt.recordJson !== recordJson) throw new Error("Original record conflicts with recovery history.");
+          await recovery.officers(session.token);
+          assertSession(session);
+          return existing.receipt;
+        }
+        if (!confirmed || !Number.isSafeInteger(ownerUserId) || ownerUserId <= 0 || evidence.trim().length < 20) {
+          throw new Error("Select the verified capturing officer, record the evidence, and confirm ownership.");
+        }
+        const record = legacy[index] as Record<string, unknown> | null;
+        if (!record || typeof record !== "object" || Array.isArray(record)
+          || !record.payload || typeof record.payload !== "object" || Array.isArray(record.payload)
+          || !["pending", "failed"].includes(String(record.status))
+          || typeof record.createdAt !== "string" || !Number.isFinite(Date.parse(record.createdAt))) {
+          throw new Error("This older record is malformed or already synced. It is preserved for support review.");
+        }
+        const receipt = await recovery.verify(session.token, {
+          index, recordJson, ownerUserId, evidence: evidence.trim(), confirmed,
+        });
+        assertSession(session);
+        if (!receipt || receipt.index !== index || receipt.recordJson !== recordJson
+          || receipt.ownerUserId !== ownerUserId || !Number.isSafeInteger(receipt.auditId) || receipt.auditId <= 0
+          || receipt.verifiedByUserId !== session.userId || !Number.isFinite(Date.parse(receipt.verifiedAt))
+          || receipt.evidence !== evidence.trim()) {
+          throw new Error("Recovery approval did not match this record. No delivery was imported.");
+        }
+        const id = `legacy-recovery:${receipt.auditId}`;
+        const item: QueuedPoD = {
+          id, ownerUserId, mediaOwnerUserId: ownerUserId,
+          payload: JSON.parse(JSON.stringify(record.payload)), createdAt: record.createdAt,
+          status: "pending", retryCount: 0,
+        };
+        // One atomic value contains the delivery AND receipt. Originals are never
+        // rewritten or deleted, including on storage failure or process termination.
+        await save({ ...store, items: [...store.items, item], recoveries: [
+          ...(store.recoveries ?? []), { receipt, queueItemId: id, importedAt: new Date().toISOString() },
+        ] });
+        assertSession(session);
+        return receipt;
+      });
     },
     async enqueue(session: QueueSession | null, payload: Record<string, unknown>) {
       assertSession(session);

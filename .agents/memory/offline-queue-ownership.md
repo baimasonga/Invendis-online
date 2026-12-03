@@ -8,3 +8,17 @@ Never assign an ownerless saved delivery to the next person who signs in, or inf
 **Why:** Field devices can be shared and dispatches can be reassigned. Neither the current login nor the current assignment proves who captured historical evidence; guessing would misattribute delivery and media ownership.
 
 **How to apply:** Changes to legacy recovery need a separate, explicit ownership-verification process. Sign-out must retain saved deliveries, and a fresh login by the original operational user may resume only work already attributed to that user.
+
+Recovery is an independently evidenced supervisor attestation, not a waiver of
+normal delivery verification. Global Admins and Project Managers may establish
+ownership; district-scoped permissions alone do not authorize cross-account
+attribution.
+
+**Why:** Historical evidence can predate dispatch reassignment and district
+changes. A supervisor's approval establishes attribution, not that delivery
+submission or local import succeeded. Keep those outcomes distinct in audits.
+
+**How to apply:** Do not turn a recovery approval into permission to sync as the
+supervisor or bypass current delivery checks. Retain originals and completed
+import receipts unless a separately approved retention policy replaces this
+conservative preservation rule.
