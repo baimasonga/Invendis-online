@@ -37,10 +37,22 @@ export interface LegacyRecoveryReceipt {
 
 export interface LegacyRecoveryService {
   acknowledge?(token: string, request: { auditId: number; deviceId: string; podId?: number }): Promise<unknown>;
-  officers(token: string): Promise<Array<{ id: number; fullName: string }>>;
+  officers(token: string): Promise<Array<{ id: number; fullName: string; isActive?: boolean }>>;
+  reactivate?(token: string, request: {
+    index: number; recordJson: string; ownerUserId: number; evidence: string; confirmed: boolean;
+    reason: string; reactivationConfirmed: boolean;
+  }): Promise<LegacyReactivationReceipt>;
   verify(token: string, request: {
     index: number; recordJson: string; ownerUserId: number; evidence: string; confirmed: boolean;
   }): Promise<LegacyRecoveryReceipt>;
+}
+
+export interface LegacyReactivationReceipt {
+  auditId: number;
+  ownerUserId: number;
+  reactivatedByUserId: number;
+  reactivatedAt: string;
+  importAuthorized: false;
 }
 
 interface RecoveryCheckpoint {
@@ -356,6 +368,36 @@ export function createOwnedPodQueue(
             receipt: (store.recoveries ?? []).find(entry => entry.receipt.index === index)?.receipt ?? null,
           })),
         };
+      });
+    },
+    async reactivateLegacyOwner(session: QueueSession | null, index: number, recordJson: string,
+      ownerUserId: number, evidence: string, confirmed: boolean, reason: string, reactivationConfirmed: boolean) {
+      assertSession(session);
+      if (!recovery?.reactivate) throw new Error("Audited reactivation is not configured.");
+      const reactivate = recovery.reactivate;
+      return lock(async () => {
+        await load();
+        assertSession(session);
+        if (!Number.isSafeInteger(index) || index < 0 || index >= legacy.length
+          || JSON.stringify(legacy[index]) !== recordJson) {
+          throw new Error("The original record changed. Reload recovery before continuing.");
+        }
+        if (!confirmed || !reactivationConfirmed || !Number.isSafeInteger(ownerUserId) || ownerUserId <= 0
+          || evidence.trim().length < 20 || reason.trim().length < 20) {
+          throw new Error("Verify ownership, explain reactivation, and explicitly confirm restoring account access.");
+        }
+        const receipt = await reactivate(session.token, {
+          index, recordJson, ownerUserId, evidence: evidence.trim(), confirmed,
+          reason: reason.trim(), reactivationConfirmed,
+        });
+        assertSession(session);
+        if (!receipt || receipt.ownerUserId !== ownerUserId || receipt.reactivatedByUserId !== session.userId
+          || !Number.isSafeInteger(receipt.auditId) || receipt.auditId <= 0
+          || !Number.isFinite(Date.parse(receipt.reactivatedAt)) || receipt.importAuthorized !== false) {
+          throw new Error("Reactivation receipt did not match. Reload account status before retrying.");
+        }
+        // No queue entry, media copy, import receipt or token is created here.
+        return receipt;
       });
     },
     async recoverLegacy(session: QueueSession | null, index: number, recordJson: string,

@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import React, { createContext, useContext, useEffect, useReducer, useState } from "react";
 import { apiFetch, prepareQueuedPodMedia } from "@/lib/api";
-import { createOwnedPodQueue, type QueuedPoD, type SyncResult, type LegacyRecoveryReceipt } from "@/lib/owned-pod-queue";
+import { createOwnedPodQueue, type QueuedPoD, type SyncResult, type LegacyRecoveryReceipt, type LegacyReactivationReceipt } from "@/lib/owned-pod-queue";
 import { useAuth } from "./AuthContext";
 import { nativePodMedia } from "@/lib/native-pod-media";
 
@@ -19,10 +19,12 @@ interface OfflineQueueContextType {
   queueError: string | null;
   legacyCount: number;
   reviewLegacy: () => Promise<{
-    officers: Array<{ id: number; fullName: string }>;
+    officers: Array<{ id: number; fullName: string; isActive?: boolean }>;
     records: Array<{ index: number; recordJson: string; receipt: LegacyRecoveryReceipt | null }>;
   }>;
   recoverLegacy: (index: number, recordJson: string, ownerUserId: number, evidence: string, confirmed: boolean) => Promise<LegacyRecoveryReceipt>;
+  reactivateLegacyOwner: (index: number, recordJson: string, ownerUserId: number, evidence: string, confirmed: boolean,
+    reason: string, reactivationConfirmed: boolean) => Promise<LegacyReactivationReceipt>;
 }
 
 const OfflineQueueContext = createContext<OfflineQueueContextType | null>(null);
@@ -65,7 +67,10 @@ export function OfflineQueueProvider({ children }: { children: React.ReactNode }
   const [, refresh] = useReducer(n => n + 1, 0);
   const [queueError, setQueueError] = useState<string | null>(null);
   const [store] = useState(() => createOwnedPodQueue(AsyncStorage, getSession, submitPod, refresh, {
-    officers: token => apiFetch("/pod/legacy-recovery/officers", token),
+    officers: token => apiFetch("/pod/legacy-recovery/officers?includeInactive=true", token),
+    reactivate: (token, request) => apiFetch("/pod/legacy-recovery/reactivate", token, {
+      method: "POST", body: JSON.stringify(request),
+    }),
     verify: (token, request) => apiFetch("/pod/legacy-recovery", token, {
       method: "POST", body: JSON.stringify(request),
     }),
@@ -98,6 +103,8 @@ export function OfflineQueueProvider({ children }: { children: React.ReactNode }
       reviewLegacy: () => store.reviewLegacy(session),
       recoverLegacy: (index, recordJson, ownerUserId, evidence, confirmed) =>
         store.recoverLegacy(session, index, recordJson, ownerUserId, evidence, confirmed),
+      reactivateLegacyOwner: (index, recordJson, ownerUserId, evidence, confirmed, reason, reactivationConfirmed) =>
+        store.reactivateLegacyOwner(session, index, recordJson, ownerUserId, evidence, confirmed, reason, reactivationConfirmed),
     }}>
       {children}
     </OfflineQueueContext.Provider>

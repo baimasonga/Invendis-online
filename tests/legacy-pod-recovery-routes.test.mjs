@@ -36,12 +36,12 @@ const body = () => ({
 });
 
 function database({ actorRole = "Admin", actorActive = true, auditFailure = false, auditThrow = false, ownerFailure = false,
-  approvals = [], imports = [], ackError = null } = {}) {
+  approvals = [], imports = [], ackError = null, profiles = [] } = {}) {
   const audit = [];
   const users = [
     { id: 90, username: "supervisor", full_name: "Supervisor", role: actorRole, is_active: actorActive },
-    { id: 11, username: "capturer", full_name: "Capturing officer", role: "FieldOfficer", is_active: true },
-    { id: 12, full_name: "Inactive", role: "FieldOfficer", is_active: false },
+    { id: 11, username: "capturer", email: "officer@example.test", full_name: "Capturing officer", role: "FieldOfficer", is_active: true },
+    { id: 12, email: "inactive@example.test", full_name: "Inactive", role: "FieldOfficer", is_active: false },
     { id: 13, full_name: "Viewer", role: "Viewer", is_active: true },
   ];
   return {
@@ -76,6 +76,9 @@ function database({ actorRole = "Admin", actorActive = true, auditFailure = fals
           }
           if (table === "legacy_pod_recovery_imports") {
             return Promise.resolve({ data: imports.filter(row => filters.every(filter => filter(row))), error: null }).then(resolve, reject);
+          }
+          if (table === "profiles") {
+            return Promise.resolve({ data: profiles.filter(row => filters.every(filter => filter(row))), error: null }).then(resolve, reject);
           }
           assert.equal(table, "users"); // No dispatch lookup may establish identity.
           const rows = users.filter(row => filters.every(filter => filter(row)));
@@ -219,4 +222,66 @@ test("acknowledgement binds authenticated actor and delegates durable validation
   ]) {
     assert.equal((await request(database({ ackError: { message } }), { path, data })).status, status);
   }
+});
+
+const reactivationBody = () => ({
+  ...body(), ownerUserId: 12, reason: "Approved by account security review to restore personal access.",
+  reactivationConfirmed: true,
+});
+const reactivationPath = "/api/pod/legacy-recovery/reactivate";
+
+test("reactivation requires a currently active Admin, not an ordinary recovery supervisor", async () => {
+  for (const actorRole of ["ProjectManager", "DistrictCoordinator", "WarehouseManager", "FieldOfficer", "Viewer"]) {
+    const db = database({ actorRole });
+    assert.equal((await request(db, { path: reactivationPath, data: reactivationBody() })).status, 403);
+    assert.equal(db.rpcCalls.length, 0);
+  }
+  for (const options of [{ auth: false }, {}]) {
+    const db = database({ actorActive: false });
+    assert.ok((await request(db, { ...options, path: reactivationPath, data: reactivationBody() })).status >= 401);
+    assert.equal(db.rpcCalls.length, 0);
+  }
+});
+
+test("reactivation binds actor to authenticated Admin and never returns a login token or import receipt", async () => {
+  const db = database();
+  const result = await request(db, { path: reactivationPath, data: reactivationBody() });
+  assert.equal(result.status, 200);
+  assert.deepEqual(db.rpcCalls, [{ name: "reactivate_legacy_pod_owner", args: {
+    p_actor_id: 90, p_owner_id: 12, p_index: 0, p_record_json: body().recordJson,
+    p_evidence: body().evidence, p_reason: reactivationBody().reason,
+  } }]);
+  assert.equal(result.body.token, undefined);
+  assert.equal(result.body.recordJson, undefined);
+  assert.equal(db.audit.length, 0); // RPC, not a best-effort audit then update.
+  for (const change of [
+    { reactivationConfirmed: false }, { confirmed: false }, { reason: "do it" }, { evidence: "assigned" },
+    { verifiedByUserId: 11 }, { p_actor_id: 11 }, { recordJson: "{}" },
+    { recordJson: JSON.stringify({ ...original, status: "synced" }) },
+  ]) {
+    const invalid = database();
+    assert.equal((await request(invalid, { path: reactivationPath, data: { ...reactivationBody(), ...change } })).status, 400);
+    assert.equal(invalid.rpcCalls.length, 0);
+  }
+  for (const [message, status] of [
+    ["Forbidden account reactivation", 403], ["Cannot reactivate: identity mismatch", 409],
+    ["Account already active", 409], ["audit failure", 503],
+  ]) {
+    const result = await request(database({ ackError: { message } }), { path: reactivationPath, data: reactivationBody() });
+    assert.equal(result.status, status);
+    assert.equal(result.body.auditId, undefined);
+  }
+});
+
+test("explicit account review lists inactive owners and detects profile-only deactivation", async () => {
+  const path = "/api/pod/legacy-recovery/officers?includeInactive=true";
+  const db = database({ profiles: [
+    { email: "officer@example.test", role: "FieldOfficer", is_active: false },
+    { email: "inactive@example.test", role: "FieldOfficer", is_active: true },
+  ] });
+  const result = await request(db, { method: "GET", path });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.find(officer => officer.id === 11).isActive, false);
+  assert.equal(result.body.find(officer => officer.id === 12).isActive, false);
+  assert.equal(result.body.some(officer => officer.id === 13), false);
 });

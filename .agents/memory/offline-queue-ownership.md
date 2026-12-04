@@ -23,6 +23,21 @@ supervisor or bypass current delivery checks. Retain originals and completed
 import receipts unless a separately approved retention policy replaces this
 conservative preservation rule.
 
+Inactive historical owners use a separately approved Admin account-reactivation
+decision, followed by a separate ownership/import approval and personal sign-in
+by the original officer. Reactivation restores normal account access, not a
+delivery-limited or expiring exception. If restoring access is prohibited or
+the officer cannot personally sign in, retain the blocked evidence for review.
+
+**Why:** A recovery supervisor may attest capture ownership without having
+authority to restore a disabled account. Proxy submission would misattribute
+the capture and media; pretending normal reactivation is a scoped exception
+would hide the access it actually restores.
+
+**How to apply:** Keep access approval and import/submission distinct in audits
+and UI. Do not issue impersonation tokens, silently reactivate during import,
+or replace an unresolvable historical owner with a current operational account.
+
 Do not automatically garbage-collect unreferenced offline photo copies after an
 interrupted save. Preserve them until ownership and deletion eligibility are
 established, even when this leaves extra files on disk.

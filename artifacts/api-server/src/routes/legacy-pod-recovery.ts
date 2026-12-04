@@ -17,6 +17,45 @@ const requestSchema = z.object({
   confirmed: z.literal(true),
 });
 
+function validOriginal(recordJson: string): boolean {
+  try {
+    const original = JSON.parse(recordJson);
+    const payload = original?.payload;
+    return !!original && !Array.isArray(original) && !!payload && typeof payload === "object" && !Array.isArray(payload)
+      && ["pending", "failed"].includes(original.status)
+      && typeof original.createdAt === "string" && Number.isFinite(Date.parse(original.createdAt));
+  } catch { return false; }
+}
+
+// Account access is distinct from delivery ownership and permission to submit.
+// Both account flags and the audit commit in one server-only transaction.
+router.post("/api/pod/legacy-recovery/reactivate", requireAuth, requireRoles("Admin"), async (req, res) => {
+  const parsed = requestSchema.extend({
+    reason: z.string().trim().min(20).max(2000),
+    reactivationConfirmed: z.literal(true),
+  }).strict().safeParse(req.body);
+  if (!parsed.success || !validOriginal(parsed.data.recordJson)) {
+    res.status(400).json({ error: "An intact unsynced original, ownership evidence, reactivation reason and both confirmations are required." });
+    return;
+  }
+  const input = parsed.data;
+  const { data, error } = await supa.rpc("reactivate_legacy_pod_owner", {
+    p_actor_id: req.user!.userId, p_owner_id: input.ownerUserId,
+    p_index: input.index, p_record_json: input.recordJson,
+    p_evidence: input.evidence, p_reason: input.reason,
+  });
+  if (error) {
+    const forbidden = /Forbidden/.test(error.message);
+    const conflict = /Cannot reactivate|already active|Invalid recovery/.test(error.message);
+    res.status(forbidden ? 403 : conflict ? 409 : 503).json({
+      error: forbidden ? "Only an active Admin can approve account reactivation."
+        : conflict ? error.message : "Reactivation unavailable. No new approval was returned; reload account status before retrying.",
+    });
+    return;
+  }
+  res.json(data); // Never issue a token or import approval for the owner.
+});
+
 router.post("/api/pod/legacy-recovery/acknowledge", requireAuth, async (req, res) => {
   const parsed = z.object({
     auditId: z.number().int().positive(),
@@ -72,10 +111,24 @@ router.get("/api/pod/legacy-recovery/status", requireAnyAuth,
     }) });
   });
 
-router.get("/api/pod/legacy-recovery/officers", requireAuth, supervisors, async (_req, res) => {
-  const { data, error } = await supa.from("users").select("id,full_name,role,is_active")
+router.get("/api/pod/legacy-recovery/officers", requireAuth, supervisors, async (req, res) => {
+  const { data, error } = await supa.from("users").select("id,full_name,email,role,is_active")
     .in("role", operationalRoles).order("id");
   if (error) { res.status(503).json({ error: "Cannot verify officers. No recovery is available." }); return; }
+  if (req.query.includeInactive === "true") {
+    const { data: profiles, error: profileError } = await supa.from("profiles")
+      .select("email,role,is_active").in("email", (data ?? []).map(user => user.email).filter(Boolean));
+    if (profileError) { res.status(503).json({ error: "Cannot verify login profiles. No recovery is available." }); return; }
+    res.json((data ?? []).map(user => {
+      const matches = (profiles ?? []).filter(profile => profile.email === user.email);
+      return {
+        id: Number(user.id), fullName: String(user.full_name),
+        isActive: (user.is_active === true || user.is_active === 1)
+          && matches.length === 1 && matches[0].is_active === true && matches[0].role === user.role,
+      };
+    }));
+    return;
+  }
   res.json((data ?? []).filter(user => user.is_active === true || user.is_active === 1)
     .map(user => ({ id: Number(user.id), fullName: String(user.full_name) })));
 });
@@ -87,14 +140,7 @@ router.post("/api/pod/legacy-recovery", requireAuth, supervisors, async (req, re
     return;
   }
   const { index, recordJson, ownerUserId, evidence } = parsed.data;
-  let original;
-  try { original = JSON.parse(recordJson); } catch {
-    res.status(400).json({ error: "Original record is not valid JSON." }); return;
-  }
-  const payload = original?.payload;
-  if (!original || Array.isArray(original) || !payload || typeof payload !== "object" || Array.isArray(payload)
-    || !["pending", "failed"].includes(original.status)
-    || typeof original.createdAt !== "string" || !Number.isFinite(Date.parse(original.createdAt))) {
+  if (!validOriginal(recordJson)) {
     res.status(400).json({ error: "Malformed or already synced record. Original must remain preserved." }); return;
   }
   const { data: owner, error: ownerError } = await supa.from("users")
