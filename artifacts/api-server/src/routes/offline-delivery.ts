@@ -61,20 +61,34 @@ router.post(
       res.status(503).json({ error: "Offline voucher signing is not configured" });
       return;
     }
-    const { data: allocations, error } = await supa.from("allocations")
-      .select("farmer_id,farmers(id,farmer_code,first_name,last_name,beneficiary_type)")
-      .eq("campaign_id", dispatch.campaign_id)
-      .in("status", DELIVERABLE_ALLOCATION_STATUSES);
-    if (error) { res.status(500).json({ error: error.message }); return; }
+    // Allocation rows can exceed PostgREST's response cap, and one farmer can
+    // have several rows. Finish loading and deduplicating before generating
+    // credentials so a failed later page cannot issue a partial batch.
+    const beneficiaries = new Map<number, any>();
+    const pageSize = 500;
+    for (let offset = 0; ; offset += pageSize) {
+      const { data: allocations, error } = await supa.from("allocations")
+        .select("id,farmer_id,farmers(id,farmer_code,first_name,last_name,beneficiary_type)")
+        .eq("campaign_id", dispatch.campaign_id)
+        .in("status", DELIVERABLE_ALLOCATION_STATUSES)
+        .order("id")
+        .range(offset, offset + pageSize - 1);
+      if (error) { res.status(500).json({ error: error.message }); return; }
+      for (const allocation of allocations ?? []) {
+        const farmer: any = (allocation as any).farmers;
+        if (farmer?.id && !beneficiaries.has(Number(farmer.id))) {
+          beneficiaries.set(Number(farmer.id), farmer);
+        }
+      }
+      if ((allocations?.length ?? 0) < pageSize) break;
+    }
     const requestedDays = Number(req.body?.validDays ?? 30);
     const validDays = Math.min(90, Math.max(1, Number.isFinite(requestedDays) ? requestedDays : 30));
     const expiresAt = new Date(Date.now() + validDays * 86_400_000).toISOString();
     const issuedBy = await actorIntegerId(req);
     const credentials: any[] = [];
     const proofRows: Array<Record<string, unknown>> = [];
-    for (const allocation of allocations ?? []) {
-      const farmer: any = (allocation as any).farmers;
-      if (!farmer?.id) continue;
+    for (const farmer of beneficiaries.values()) {
       const voucher = createOfflineVoucher({ dispatchId, farmerId: farmer.id, expiresAt, signingSecret });
       const pin = createOfflinePin();
       proofRows.push(
