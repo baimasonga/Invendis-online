@@ -3,6 +3,7 @@ import React, { createContext, useContext, useEffect, useReducer, useState } fro
 import { apiFetch, prepareQueuedPodMedia } from "@/lib/api";
 import { createOwnedPodQueue, type QueuedPoD, type SyncResult, type LegacyRecoveryReceipt } from "@/lib/owned-pod-queue";
 import { useAuth } from "./AuthContext";
+import { nativePodMedia } from "@/lib/native-pod-media";
 
 export type { QueuedPoD, SyncResult } from "@/lib/owned-pod-queue";
 
@@ -67,7 +68,7 @@ export function OfflineQueueProvider({ children }: { children: React.ReactNode }
     verify: (token, request) => apiFetch("/pod/legacy-recovery", token, {
       method: "POST", body: JSON.stringify(request),
     }),
-  }));
+  }, nativePodMedia));
 
   useEffect(() => {
     store.initialize().catch(error => setQueueError(error instanceof Error ? error.message : "Could not load saved deliveries."));

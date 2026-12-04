@@ -1,3 +1,5 @@
+import { hasPendingPodMedia, type PodMediaManifest, type PodMediaRetention } from "./owned-pod-media.ts";
+
 /** Device storage keeps all owners' work; only the active session can access its own. */
 export interface QueueSession {
   userId: number;
@@ -13,6 +15,7 @@ export interface QueuedPoD {
   status: "pending" | "failed" | "synced";
   error?: string;
   retryCount?: number;
+  mediaManifest?: PodMediaManifest;
 }
 
 export interface SyncResult {
@@ -50,6 +53,7 @@ interface QueueStore {
   items: QueuedPoD[];
   lastSync: Record<string, string>;
   recoveries?: RecoveryCheckpoint[];
+  mediaCleanup?: Array<{ id: string; ownerUserId: number; manifest: PodMediaManifest }>;
 }
 
 interface Storage {
@@ -72,6 +76,7 @@ export function createOwnedPodQueue(
   submit: (token: string, payload: Record<string, unknown>, assertSession: () => void) => Promise<void>,
   changed: () => void = () => {},
   recovery?: LegacyRecoveryService,
+  media?: PodMediaRetention,
 ) {
   let store: QueueStore = { version: 2, items: [], lastSync: {} };
   let loaded = false;
@@ -123,8 +128,46 @@ export function createOwnedPodQueue(
         || !Number.isSafeInteger(entry.receipt.auditId) || entry.receipt.auditId <= 0))) {
       throw new Error("Recovery history is invalid. Saved work has been preserved.");
     }
+    if (store.mediaCleanup !== undefined && (!Array.isArray(store.mediaCleanup)
+      || store.mediaCleanup.some(entry => !entry || typeof entry.id !== "string"
+        || !Number.isSafeInteger(entry.ownerUserId) || entry.ownerUserId <= 0 || !entry.manifest))) {
+      throw new Error("Saved photo cleanup history is invalid. Photos were preserved.");
+    }
     loaded = true;
+    await cleanupMedia();
     changed();
+  }
+
+  async function cleanupMedia() {
+    if (!media) return;
+    for (const entry of [...(store.mediaCleanup ?? [])]) {
+      // A malformed tombstone must never authorize deletion of a live item's files.
+      if (store.items.some(item => item.id === entry.id)) continue;
+      try {
+        await media.remove(entry.ownerUserId, entry.id, entry.manifest);
+        await save({ ...store, mediaCleanup: store.mediaCleanup?.filter(value => value !== entry) });
+      } catch {
+        // Retry idempotently on restart/next operation. Delivery outcome is already durable.
+      }
+    }
+  }
+
+  function retire(items: QueuedPoD[]) {
+    return {
+      ...store,
+      items: store.items.filter(item => !items.includes(item)),
+      mediaCleanup: [...(store.mediaCleanup ?? []), ...items.flatMap(item => item.mediaManifest
+        ? [{ id: item.id, ownerUserId: item.mediaOwnerUserId, manifest: item.mediaManifest }] : [])],
+    };
+  }
+
+  async function retain(item: QueuedPoD): Promise<QueuedPoD> {
+    if (!media) {
+      if (hasPendingPodMedia(item.payload)) throw new Error("Durable photo storage is unavailable. Delivery was not saved offline.");
+      return item;
+    }
+    const retained = await media.retain(item.mediaOwnerUserId, item.id, item.payload);
+    return { ...item, payload: retained.payload, mediaManifest: retained.manifest };
   }
 
   async function save(next: QueueStore) {
@@ -156,12 +199,28 @@ export function createOwnedPodQueue(
       try {
         const items = store.items.filter(item => owns(item, session) && item.status !== "synced"
           && (id === undefined || item.id === id));
-        for (const item of items) {
+        for (let item of items) {
           assertSession(session);
           let updated: QueuedPoD | null = null;
+          let checkpointing = false;
           try {
+            // Upgrade older owned records before upload, without ever touching their sources.
+            if (!item.mediaManifest && hasPendingPodMedia(item.payload)) {
+              const retained = await retain(item);
+              assertSession(session);
+              checkpointing = true;
+              await save({ ...store, items: store.items.map(value => value.id === item.id ? retained : value) });
+              checkpointing = false;
+              item = retained;
+            }
+            if (item.mediaManifest) {
+              if (!media) throw new Error("Durable photo storage is unavailable.");
+              await media.validate(item.mediaOwnerUserId, item.id, item.payload, item.mediaManifest);
+            }
+            assertSession(session);
             await submit(session.token, item.payload, () => assertSession(session));
           } catch (error) {
+            if (checkpointing) throw error;
             // A session interruption is not a delivery failure and must not consume retries.
             assertSession(session);
             const retryCount = (item.retryCount ?? 0) + 1;
@@ -170,9 +229,10 @@ export function createOwnedPodQueue(
           }
           // A completed request still belongs to its original owner, even if they
           // signed out while the server was responding. Checkpoint it before stopping.
-          await save({ ...store, items: updated
-            ? store.items.map(existing => existing.id === item.id ? updated! : existing)
-            : store.items.filter(existing => existing.id !== item.id) });
+          await save(updated
+            ? { ...store, items: store.items.map(existing => existing.id === item.id ? updated! : existing) }
+            : retire([item]));
+          await cleanupMedia();
           if (updated) {
             result.failed++;
             result.failedItems.push({ id: item.id,
@@ -286,7 +346,11 @@ export function createOwnedPodQueue(
           ownerUserId: session.userId, mediaOwnerUserId: session.userId,
           payload: copy, createdAt: new Date().toISOString(), status: "pending", retryCount: 0,
         };
-        await save({ ...store, items: [...store.items, item] });
+        const retained = await retain(item);
+        assertSession(session);
+        // One atomic value commits both the queue entry and its complete media manifest.
+        // On an ambiguous write, keep copies; deleting them could destroy a committed item.
+        await save({ ...store, items: [...store.items, retained] });
       });
     },
     syncAll: (session: QueueSession | null, token: string) => runSync(session, token),
@@ -296,8 +360,10 @@ export function createOwnedPodQueue(
       await lock(async () => {
         await load();
         assertSession(session);
-        await save({ ...store, items: store.items.filter(item =>
-          !owns(item, session) || (id === undefined ? item.status !== "failed" : item.id !== id)) });
+        const removed = store.items.filter(item =>
+          owns(item, session) && (id === undefined ? item.status === "failed" : item.id === id));
+        await save(retire(removed));
+        await cleanupMedia();
       });
     },
   };

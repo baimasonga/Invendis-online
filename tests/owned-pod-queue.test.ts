@@ -24,7 +24,11 @@ function fixture(submit?: (token: string, payload: Record<string, unknown>, guar
     },
   };
   const send = submit ?? (async (token, payload, guard) => { guard(); calls.push({ token, payload }); });
-  const create = () => createOwnedPodQueue(storage, () => session, send);
+  // Ownership tests isolate media IO; real retention and failures are tested separately.
+  const create = () => createOwnedPodQueue(storage, () => session, send, () => {}, undefined, {
+    async retain(_owner, _id, payload) { return { payload, manifest: { version: 1, files: [] } }; },
+    async validate() {}, async remove() {},
+  });
   return {
     data, writes, storage, calls, create, queue: create(),
     get session() { return session; },

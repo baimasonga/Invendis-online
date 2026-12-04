@@ -22,3 +22,15 @@ submission or local import succeeded. Keep those outcomes distinct in audits.
 supervisor or bypass current delivery checks. Retain originals and completed
 import receipts unless a separately approved retention policy replaces this
 conservative preservation rule.
+
+Do not automatically garbage-collect unreferenced offline photo copies after an
+interrupted save. Preserve them until ownership and deletion eligibility are
+established, even when this leaves extra files on disk.
+
+**Why:** A storage error can arrive after a queue write committed. Treating every
+reported failure as an uncommitted save could delete the only durable evidence
+for a delivery. Files without proven cleanup eligibility are safer to retain.
+
+**How to apply:** Any future storage-reclamation feature must distinguish an
+acknowledged submission or explicit owner deletion from interrupted copying and
+ambiguous commits. Never sweep another officer's or historical recovery sources.

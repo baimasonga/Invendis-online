@@ -395,7 +395,9 @@ export const bulkSyncIncidents = (token: string, incidents: IncidentSyncPayload[
 export async function uploadPhotoToS3(uploadUrl: string, photoUri: string, assertSession: () => void = () => {}): Promise<void> {
   assertSession();
   const response = await fetch(photoUri);
+  if (!response.ok) throw new Error("Could not read the saved delivery photo. It has not been submitted.");
   const blob = await response.blob();
+  if (!blob.size) throw new Error("The saved delivery photo is empty. It has not been submitted.");
   assertSession();
   const putRes = await fetch(uploadUrl, {
     method: "PUT",
@@ -444,7 +446,9 @@ export async function prepareQueuedPodMedia(
     : [];
 
   for (const photo of pendingPhotos) {
-    if (!photo?.uri || !Number.isInteger(photo.index)) continue;
+    if (!photo?.uri || !Number.isInteger(photo.index)) {
+      throw new Error("A saved delivery photo is invalid. Delivery has not been submitted.");
+    }
     assertSession();
     const upload = await getPodPhotoUploadUrl(token, farmerId, dispatchId, photo.index);
     assertSession();

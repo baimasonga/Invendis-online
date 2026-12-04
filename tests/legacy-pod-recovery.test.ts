@@ -48,6 +48,10 @@ function fixture() {
         return transformReceipt({ ...request, auditId, ownerName: "Verified officer",
           verifiedAt: "2026-09-02T10:00:00.000Z", verifiedByUserId: 90 });
       },
+    }, {
+      // Recovery attribution tests retain immutable originals; physical copies have separate tests.
+      async retain(_owner, _id, payload) { return { payload, manifest: { version: 1, files: [] } }; },
+      async validate() {}, async remove() {},
     });
   const queue = create();
   const recover = (target = queue, owner = 11, confirmed = true, reason = evidence) =>

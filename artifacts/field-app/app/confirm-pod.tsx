@@ -105,6 +105,8 @@ async function takeCameraPhoto(): Promise<string | null> {
       quality: 0.8,
     });
     if (result.canceled || !result.assets?.[0]?.uri) return null;
+    // Camera URIs are temporary. Offline enqueue copies all pending images into
+    // officer-owned document storage before reporting that the delivery is saved.
     return result.assets[0].uri;
   } catch {
     return null;
@@ -709,6 +711,10 @@ export default function ConfirmPodScreen() {
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed to submit";
+      if (offline) {
+        Alert.alert("Not Saved Offline", `${msg}\n\nKeep this screen open and try saving again. Do not clear the app's data.`);
+        return;
+      }
       Alert.alert(
         "Submission Failed",
         `${msg}\n\nSave offline and sync later?`,

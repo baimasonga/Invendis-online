@@ -41,6 +41,27 @@ const mediaPayload = {
   pendingFacePhotoUri: "file:///face",
 };
 
+test("unreadable or empty local photos cannot be uploaded as delivery evidence", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const empty of [false, true]) {
+      const calls = [];
+      globalThis.fetch = async url => {
+        calls.push(String(url));
+        return { ok: empty, blob: async () => new Blob([]) };
+      };
+      await assert.rejects(api.uploadPhotoToS3("https://s3.test/upload", "file:///missing"), /Could not read|empty/);
+      assert.deepEqual(calls, ["file:///missing"]);
+    }
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("malformed pending photos fail instead of silently submitting without evidence", async () => {
+  await assert.rejects(api.prepareQueuedPodMedia("owner-token", {
+    farmerId: 1, dispatchId: 2, pendingPhotos: [{ index: 0 }],
+  }), /saved delivery photo is invalid/);
+});
+
 for (const interruptAt of ["presign", "blob", "put", "face-presign", "face-put", "compare"]) {
   test(`real media preparation stops after an account switch at ${interruptAt}`, async () => {
     const originalFetch = globalThis.fetch;
