@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { getDashboardData, KEYS } from "@/lib/db";
 import { useAuth } from "@/hooks/use-auth";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,6 +14,8 @@ import {
   AreaChart, Area, PieChart, Pie, Legend,
 } from "recharts";
 import { Link } from "wouter";
+import { canVisit } from "@/components/Layout";
+import { OperationsOverview } from "@/components/dashboard/OperationsOverview";
 
 const COLORS     = ["#15803d", "#f59e0b", "#ef4444", "#3b82f6", "#8b5cf6", "#64748b"];
 const PIE_COLORS = ["#15803d", "#f59e0b", "#3b82f6", "#8b5cf6", "#ef4444", "#64748b"];
@@ -51,6 +53,8 @@ function StatCard({
   title: string; value: string | number; sub?: string;
   icon: React.ElementType; color?: CardColor; href?: string; trend?: Trend | null;
 }) {
+  const { user } = useAuth();
+  const destination = href && canVisit(href, user?.role) ? href : undefined;
   const c = COLOR_MAP[color];
   const card = (
     <Card className={`border-l-4 ${c.border} relative overflow-hidden${href ? " cursor-pointer hover:shadow-md transition-shadow" : ""}`}>
@@ -69,7 +73,7 @@ function StatCard({
       </CardContent>
     </Card>
   );
-  return href ? <Link href={href} className="block">{card}</Link> : card;
+  return destination ? <Link href={destination} className="block">{card}</Link> : card;
 }
 
 const RECENT_ACTION_COLORS: Record<string, string> = {
@@ -92,8 +96,8 @@ function timeAgo(date: string) {
 }
 
 const QUICK_ACTIONS = [
-  { label: "Register Farmer", href: "/farmers",  icon: UserPlus,       color: "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100" },
-  { label: "New Dispatch",    href: "/dispatch",  icon: Truck,          color: "bg-blue-50   text-blue-700   border-blue-200   hover:bg-blue-100"   },
+  { label: "Farmer Registry", href: "/farmers",  icon: UserPlus,       color: "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100" },
+  { label: "Dispatch Workspace", href: "/dispatch", icon: Truck,       color: "bg-blue-50   text-blue-700   border-blue-200   hover:bg-blue-100"   },
   { label: "Review PoDs",     href: "/pod",       icon: ClipboardCheck, color: "bg-amber-50  text-amber-700  border-amber-200  hover:bg-amber-100"  },
   { label: "View Reports",    href: "/reports",   icon: TrendingUp,     color: "bg-violet-50 text-violet-700 border-violet-200 hover:bg-violet-100" },
 ];
@@ -117,7 +121,7 @@ function CampaignProgressBar({ pct, delivered, target }: { pct: number; delivere
   );
 }
 
-export default function Dashboard() {
+function DashboardAnalytics() {
   const { user } = useAuth();
   const { data, isLoading } = useQuery({
     queryKey: KEYS.dashboard(),
@@ -142,32 +146,9 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6">
-      {/* Welcome header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight">
-            {greeting}{firstName ? `, ${firstName}` : ""}.
-          </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            Here's what's happening in the field today.
-          </p>
-        </div>
-        <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
-          {(user as any)?.role && (
-            <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400 capitalize">
-              {(user as any).role.replace(/([A-Z])/g, " $1").trim()}
-            </span>
-          )}
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground bg-muted px-3 py-1.5 rounded-full">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-            Live
-          </div>
-        </div>
-      </div>
-
       {/* Quick actions */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        {QUICK_ACTIONS.map(({ label, href, icon: Icon, color }) => (
+        {QUICK_ACTIONS.filter(action => canVisit(action.href, user?.role)).map(({ label, href, icon: Icon, color }) => (
           <Link key={href} href={href}>
             <div className={`flex items-center gap-2.5 px-3 py-3 rounded-xl border cursor-pointer transition-colors ${color}`}>
               <Icon className="h-4 w-4 shrink-0" />
@@ -179,7 +160,7 @@ export default function Dashboard() {
       </div>
 
       {/* Stock alerts */}
-      {!isLoading && stockAlerts.length > 0 && (
+      {!isLoading && canVisit("/inventory", user?.role) && stockAlerts.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-amber-500" />
@@ -281,7 +262,7 @@ export default function Dashboard() {
       ) : null}
 
       {/* Campaign progress */}
-      {!isLoading && campaignProgress.length > 0 && (
+      {!isLoading && canVisit("/campaigns", user?.role) && campaignProgress.length > 0 && (
         <div className="space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold flex items-center gap-2">
@@ -499,6 +480,8 @@ export default function Dashboard() {
               <div className="space-y-3">
                 {Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-10 w-full" />)}
               </div>
+            ) : !canVisit("/audit", user?.role) ? (
+              <p className="text-sm text-muted-foreground">Activity logs are available to administrators and project managers.</p>
             ) : activity.length > 0 ? (
               <div className="space-y-2.5 max-h-44 overflow-y-auto pr-1">
                 {activity.slice(0, 12).map((log: any) => (
@@ -521,4 +504,23 @@ export default function Dashboard() {
       </div>
     </div>
   );
+}
+
+export default function Dashboard() {
+  const client = useQueryClient();
+  const query = useQuery({ queryKey: KEYS.dashboard(), queryFn: getDashboardData });
+  const refresh = () => {
+    void query.refetch();
+    void client.invalidateQueries({ predicate: cached => cached.queryKey.includes("dashboard-review") });
+    void client.invalidateQueries({ queryKey: KEYS.alertCounts() });
+  };
+  return <div className="space-y-6">
+    <OperationsOverview data={query.data} isLoading={query.isPending} isFetching={query.isFetching} error={query.error} onRefresh={refresh} />
+    <details className="ops-analytics">
+      <summary>Detailed metrics &amp; analytics <span>Trends, beneficiary breakdowns and warehouse stock</span></summary>
+      <div className="ops-analytics-content">
+        {query.error ? <p role="alert">Analytics are unavailable. Refresh the overview to try again.</p> : <DashboardAnalytics />}
+      </div>
+    </details>
+  </div>;
 }

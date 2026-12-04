@@ -4,14 +4,15 @@ import {
   LayoutDashboard, Users, Box, ShoppingCart, Flag,
   MapPin, Truck, Map, CheckSquare, RefreshCcw,
   BarChart3, ShieldAlert, Settings, LogOut, Package,
-  Navigation, ClipboardList, Menu, X, Lock, Bell, AlertTriangle,
+  Navigation, ClipboardList, Menu, X, Lock, Bell, AlertTriangle, Search, Sprout,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { useQuery } from "@tanstack/react-query";
 import { getAlertCounts, KEYS } from "@/lib/db";
 
-function normaliseRole(role?: string | null) {
+export function normaliseRole(role?: string | null) {
   return (role ?? "").toLowerCase().replace(/[\s_-]/g, "");
 }
 
@@ -61,6 +62,11 @@ const NAV_GROUPS = [
   },
 ];
 
+export function canVisit(href: string, role?: string | null) {
+  const item = NAV_GROUPS.flatMap(group => group.items).find(item => item.href === href);
+  return !!item && (item.roles.length === 0 || item.roles.includes(normaliseRole(role)));
+}
+
 function SidebarContent({ location, user, logout, onClose, openIncidents }: {
   location: string;
   user: { fullName?: string; role?: string } | null;
@@ -80,12 +86,13 @@ function SidebarContent({ location, user, logout, onClose, openIncidents }: {
   })).filter((g) => g.items.length > 0);
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="portal-sidebar-content">
       {/* Logo */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-sidebar-border shrink-0">
+      <div className="portal-brand">
+        <span className="portal-brand-mark"><Sprout size={23} /></span>
         <div>
-          <h1 className="text-sm font-bold tracking-tight text-sidebar-primary-foreground leading-none">Invendis</h1>
-          <p className="text-[10px] text-sidebar-foreground/50 mt-0.5 uppercase tracking-wide">Field Operations</p>
+          <p className="portal-brand-name">Invendis</p>
+          <p className="portal-brand-caption">Field operations</p>
         </div>
         {onClose && (
           <button onClick={onClose} className="text-sidebar-foreground/60 hover:text-sidebar-foreground transition-colors">
@@ -95,10 +102,11 @@ function SidebarContent({ location, user, logout, onClose, openIncidents }: {
       </div>
 
       {/* Nav groups */}
-      <nav className="flex-1 overflow-y-auto py-2 px-2 space-y-1">
+      <div className="portal-workspace"><span>Distribution workspace</span><strong>Agricultural input distribution</strong></div>
+      <nav aria-label="Main navigation" className="portal-nav">
         {visibleGroups.map((group) => (
-          <div key={group.label} className="mb-1">
-            <p className="px-2 pt-2 pb-1 text-[9px] font-semibold uppercase tracking-widest text-sidebar-foreground/35">
+          <div key={group.label} className="portal-nav-group">
+            <p className="portal-nav-label">
               {group.label}
             </p>
             <ul className="space-y-0.5">
@@ -110,16 +118,9 @@ function SidebarContent({ location, user, logout, onClose, openIncidents }: {
                   : null;
                 return (
                   <li key={item.href}>
-                    <Link href={item.href} onClick={onClose}>
+                    <Link href={item.href} onClick={onClose} aria-current={active ? "page" : undefined} className={`portal-nav-item ${active ? "active" : ""}`}>
                       <div className="relative">
-                        {active && (
-                          <span className="absolute left-0 top-[3px] bottom-[3px] w-0.5 rounded-r-full bg-emerald-400" />
-                        )}
-                        <div className={`flex items-center gap-2 px-2 py-[5px] rounded-md text-[13px] transition-colors cursor-pointer ${
-                          active
-                            ? "bg-sidebar-primary text-sidebar-primary-foreground font-medium pl-3"
-                            : "text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-                        }`}>
+                        <div className="flex items-center gap-2.5 w-full">
                           <item.icon className="h-3.5 w-3.5 shrink-0" />
                           <span className="truncate flex-1">{item.label}</span>
                           {badge != null && (
@@ -139,18 +140,19 @@ function SidebarContent({ location, user, logout, onClose, openIncidents }: {
       </nav>
 
       {/* User footer */}
-      <div className="px-2 py-2.5 border-t border-sidebar-border shrink-0">
+      <div className="portal-sidebar-footer">
         <div className="flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-sidebar-accent transition-colors">
           <div className="h-8 w-8 rounded-full bg-sidebar-primary flex items-center justify-center text-sidebar-primary-foreground text-[12px] font-bold shrink-0 ring-2 ring-sidebar-primary/30">
             {initials}
           </div>
           <div className="min-w-0 flex-1">
-            <p className="text-[12px] font-semibold truncate leading-tight">{user?.fullName}</p>
-            <p className="text-[10px] text-sidebar-foreground/55 truncate leading-tight capitalize">{user?.role?.replace(/([A-Z])/g, " $1").trim()}</p>
+            <p className="text-[13px] font-semibold truncate leading-tight">{user?.fullName}</p>
+            <p className="text-[11px] text-sidebar-foreground/70 truncate leading-tight capitalize">{user?.role?.replace(/([A-Z])/g, " $1").trim()}</p>
           </div>
           <button
             onClick={logout}
             title="Sign out"
+            aria-label="Sign out"
             className="text-sidebar-foreground/40 hover:text-sidebar-foreground transition-colors shrink-0 p-0.5 rounded"
           >
             <LogOut className="h-3.5 w-3.5" />
@@ -174,8 +176,19 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
   const [location] = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [pageSearch, setPageSearch] = useState("");
+  useEffect(() => { setMobileOpen(false); setPageSearch(""); }, [location]);
+  useEffect(() => {
+    const query = window.matchMedia("(min-width: 761px)");
+    const close = () => { if (query.matches) setMobileOpen(false); };
+    query.addEventListener("change", close);
+    return () => query.removeEventListener("change", close);
+  }, []);
+  const pages = NAV_GROUPS.flatMap(group => group.items).filter(item => canVisit(item.href, user?.role));
+  const currentPage = pages.find(item => location === item.href || location.startsWith(`${item.href}/`));
+  const matches = pages.filter(item => item.label.toLowerCase().includes(pageSearch.trim().toLowerCase()));
 
-  const { data: alertData } = useQuery({
+  const { data: alertData, isError: alertsFailed } = useQuery({
     queryKey: KEYS.alertCounts(),
     queryFn: getAlertCounts,
     refetchInterval: 60_000,
@@ -187,7 +200,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const openIncidents  = alertData?.openIncidents  ?? 0;
 
   const alertParts: React.ReactNode[] = [];
-  if (pendingFarmers > 0) {
+  if (pendingFarmers > 0 && canVisit("/farmers", user?.role)) {
     alertParts.push(
       <Link key="farmers" href="/farmers?status=pending">
         <span className="font-semibold underline underline-offset-2 cursor-pointer hover:text-amber-900">
@@ -207,42 +220,43 @@ export function Layout({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="min-h-screen w-full flex bg-background">
+    <div className="portal-shell">
+      <a href="#portal-main" className="portal-skip">Skip to content</a>
       {/* Desktop sidebar */}
-      <aside className="w-56 bg-sidebar border-r border-sidebar-border hidden md:flex flex-col text-sidebar-foreground shrink-0">
+      <aside className="portal-sidebar">
         <SidebarContent location={location} user={user} logout={logout} openIncidents={openIncidents} />
       </aside>
 
-      {/* Mobile overlay */}
-      {mobileOpen && (
-        <div
-          className="fixed inset-0 z-40 bg-black/50 md:hidden"
-          onClick={() => setMobileOpen(false)}
-        />
-      )}
-
-      {/* Mobile drawer */}
-      <aside className={`fixed inset-y-0 left-0 z-50 w-56 bg-sidebar text-sidebar-foreground flex flex-col md:hidden transition-transform duration-200 ${mobileOpen ? "translate-x-0" : "-translate-x-full"}`}>
-        <SidebarContent location={location} user={user} logout={logout} onClose={() => setMobileOpen(false)} openIncidents={openIncidents} />
-      </aside>
-
       {/* Main Content */}
-      <main className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* Mobile topbar */}
-        <header className="h-12 border-b bg-card flex items-center justify-between px-4 md:hidden shrink-0">
-          <div className="flex items-center gap-2">
-            <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => setMobileOpen(true)}>
-              <Menu className="h-4 w-4" />
-            </Button>
-            <span className="font-bold text-sm">Invendis</span>
+      <div className="portal-main">
+        <header className="portal-topbar">
+          <Dialog open={mobileOpen} onOpenChange={setMobileOpen}>
+            <DialogTrigger asChild>
+              <button className="portal-mobile-menu" aria-label="Open navigation"><Menu size={21} /></button>
+            </DialogTrigger>
+            <DialogContent className="portal-mobile-drawer" aria-describedby={undefined}>
+              <DialogTitle className="sr-only">Main navigation</DialogTitle>
+              <SidebarContent location={location} user={user} logout={logout} openIncidents={openIncidents} />
+            </DialogContent>
+          </Dialog>
+          <div className="portal-crumb">Workspace <span>/</span> <strong>{currentPage?.label ?? "Overview"}</strong></div>
+          <div className="portal-page-search">
+            <Search size={16} aria-hidden="true" />
+            <input aria-label="Find a page" placeholder="Find a page…" value={pageSearch} onChange={event => setPageSearch(event.target.value)} onKeyDown={event => {
+              if (event.key === "Escape") setPageSearch("");
+            }} aria-controls={pageSearch.trim() ? "page-search-results" : undefined} aria-expanded={!!pageSearch.trim()} />
+            {pageSearch.trim() && <div id="page-search-results" className="portal-search-results">
+              {matches.length ? matches.map(item => <Link key={item.href} href={item.href} onClick={() => setPageSearch("")}><item.icon size={15} />{item.label}</Link>) : <p>No pages match “{pageSearch}”.</p>}
+            </div>}
           </div>
-          <Button variant="ghost" size="sm" onClick={logout} className="text-xs h-7">
-            Sign out
-          </Button>
+          <Link href="/dashboard#attention" className="portal-alert-link" aria-label={alertsFailed ? "Review dashboard; alert counts unavailable" : `Review dashboard: ${pendingFarmers + pendingPod} pending records`}>
+            <Bell size={19} />
+            {!alertsFailed && pendingFarmers + pendingPod > 0 && <span />}
+          </Link>
         </header>
 
         {/* Alert banner — pending farmers + PoDs */}
-        {alertParts.length > 0 && (
+        {location !== "/dashboard" && alertParts.length > 0 && (
           <div className="bg-amber-50 border-b border-amber-200 text-amber-800 text-xs px-4 py-2 flex items-center gap-2 shrink-0">
             <Bell className="h-3.5 w-3.5 shrink-0 text-amber-600" />
             <span className="flex items-center gap-1.5 flex-wrap">
@@ -255,10 +269,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto p-4 md:p-6">
+        <main id="portal-main" tabIndex={-1} className="portal-content">
           {children}
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "./portal.css";
 @plugin "@tailwindcss/typography";
 
 @custom-variant dark (&:is(.dark *));
@@ -76,18 +77,18 @@
   --elevate-1: rgba(0,0,0, .03);
   --elevate-2: rgba(0,0,0, .08);
 
-  --background: 210 40% 98%;
-  --foreground: 222 47% 11%;
-  --border: 214 32% 91%;
-  --card: 0 0% 100%;
-  --card-foreground: 222 47% 11%;
-  --card-border: 214 32% 91%;
+  --background: 49 33% 94%;
+  --foreground: 154 18% 17%;
+  --border: 65 16% 85%;
+  --card: 50 100% 99%;
+  --card-foreground: 154 18% 17%;
+  --card-border: 65 16% 85%;
   
   /* Deep forest green theme for Agriculture */
-  --sidebar: 142 76% 12%;
+  --sidebar: 154 32% 18%;
   --sidebar-foreground: 0 0% 100%;
   --sidebar-border: 142 76% 10%;
-  --sidebar-primary: 142 71% 25%;
+  --sidebar-primary: 154 32% 25%;
   --sidebar-primary-foreground: 0 0% 100%;
   --sidebar-accent: 142 76% 18%;
   --sidebar-accent-foreground: 0 0% 100%;
@@ -97,17 +98,17 @@
   --popover-foreground: 222 47% 11%;
   --popover-border: 214 32% 91%;
 
-  --primary: 142 71% 25%;
+  --primary: 154 32% 25%;
   --primary-foreground: 0 0% 100%;
 
   --secondary: 45 93% 47%;
   --secondary-foreground: 222 47% 11%;
 
-  --muted: 210 40% 96.1%;
-  --muted-foreground: 215.4 16.3% 46.9%;
+  --muted: 60 22% 93%;
+  --muted-foreground: 140 7% 39%;
 
-  --accent: 210 40% 96.1%;
-  --accent-foreground: 222 47% 11%;
+  --accent: 96 24% 91%;
+  --accent-foreground: 154 18% 17%;
 
   --destructive: 0 84.2% 60.2%;
   --destructive-foreground: 210 40% 98%;
@@ -120,10 +121,10 @@
   --chart-4: 0 84% 60%;
   --chart-5: 27 96% 61%;
 
-  --app-font-sans: 'Inter', sans-serif;
+  --app-font-sans: 'DM Sans', sans-serif;
   --app-font-serif: Georgia, serif;
-  --app-font-mono: Menlo, monospace;
-  --radius: .5rem;
+  --app-font-mono: 'IBM Plex Mono', monospace;
+  --radius: .625rem;
   
   --sidebar-primary-border: hsl(var(--sidebar-primary));
   --sidebar-accent-border: hsl(var(--sidebar-accent));
@@ -182,6 +183,7 @@
 @layer base {
   * { @apply border-border; }
   body { @apply font-sans antialiased bg-background text-foreground; }
+  h1, h2, h3 { font-family: 'Manrope', sans-serif; }
 }
 
 /* Leaflet custom marker — remove default white box */

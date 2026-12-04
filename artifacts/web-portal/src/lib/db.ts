@@ -312,8 +312,14 @@ export async function getDashboardData() {
       .gte("available", 0)
       .order("available", { ascending: true })
       .limit(6),
-  ]);
+  ]).then(results => {
+    const failed = results.find(result => result.error);
+    if (failed?.error) throw new Error(failed.error.message);
+    return results;
+  });
 
+  // Do not turn failed overview requests into reassuring zero counts.
+  // Each primary query above must succeed before presenting the dashboard.
   const statusMap: Record<string, number> = {};
   for (const r of farmersByStatus.data ?? []) {
     statusMap[r.status] = (statusMap[r.status] ?? 0) + 1;
@@ -3355,6 +3361,8 @@ export async function getAlertCounts(): Promise<{
       .select("*", { count: "exact", head: true })
       .eq("status", "Open"),
   ]);
+  const error = farmers.error || pod.error || incidents.error;
+  if (error) throw new Error(error.message);
   return {
     pendingFarmers: farmers.count ?? 0,
     pendingPod: pod.count ?? 0,
