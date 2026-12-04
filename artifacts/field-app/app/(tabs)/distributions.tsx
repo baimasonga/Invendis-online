@@ -19,8 +19,14 @@ import { EmptyState } from "@/components/EmptyState";
 import { useAuth } from "@/context/AuthContext";
 import { useColors } from "@/hooks/useColors";
 import { listDispatches, type Dispatch } from "@/lib/api";
+import { useOfflineReadiness } from "@/hooks/useOfflineReadiness";
 
-function DispatchCard({ item, onPress }: { item: Dispatch; onPress: () => void }) {
+function DispatchCard({ item, onPress, readiness, onOfflinePress }: {
+  item: Dispatch;
+  onPress: () => void;
+  readiness: { warning: boolean; label: string };
+  onOfflinePress: () => void;
+}) {
   const colors = useColors();
 
   const district = item.destinationDistrict ?? null;
@@ -30,7 +36,7 @@ function DispatchCard({ item, onPress }: { item: Dispatch; onPress: () => void }
   const accentColor = item.status === "Arrived" ? colors.success : colors.info;
 
   return (
-    <TouchableOpacity
+    <View
       style={[
         styles.card,
         {
@@ -40,9 +46,8 @@ function DispatchCard({ item, onPress }: { item: Dispatch; onPress: () => void }
           borderWidth: canRecord ? 1.5 : 1,
         },
       ]}
-      onPress={onPress}
-      activeOpacity={0.8}
     >
+      <TouchableOpacity onPress={onPress} activeOpacity={0.8}>
       <View style={styles.cardTop}>
         <View style={{ flex: 1, marginRight: 10 }}>
           <Text style={[styles.manifest, { color: colors.primary }]}>{item.manifestCode}</Text>
@@ -107,7 +112,21 @@ function DispatchCard({ item, onPress }: { item: Dispatch; onPress: () => void }
           <Feather name="chevron-right" size={16} color={colors.mutedForeground} />
         )}
       </View>
-    </TouchableOpacity>
+      </TouchableOpacity>
+      <TouchableOpacity
+        accessibilityRole="button"
+        accessibilityLabel={`${readiness.label}. Review or refresh offline pack for ${item.manifestCode}`}
+        onPress={onOfflinePress}
+        style={[styles.readiness, { borderTopColor: colors.border }]}
+      >
+        <Feather name={readiness.warning ? "alert-triangle" : "check-circle"} size={14} color={readiness.warning ? colors.warning : colors.success} />
+        <View style={{ flex: 1, gap: 3 }}>
+          <Text style={[styles.metaText, { color: readiness.warning ? colors.warning : colors.success }]}>{readiness.label}</Text>
+          <Text style={[styles.metaText, { color: colors.primary }]}>Review / refresh offline pack</Text>
+        </View>
+        <Feather name="chevron-right" size={16} color={colors.primary} />
+      </TouchableOpacity>
+    </View>
   );
 }
 
@@ -124,6 +143,7 @@ export default function DistributionsScreen() {
     queryFn: () => listDispatches(token!, { limit: "50" }),
     enabled: !!token,
   });
+  const readinessFor = useOfflineReadiness((data?.data ?? []).map(item => item.id), token);
 
   const topPad = Platform.OS === "web" ? 67 : insets.top;
 
@@ -187,7 +207,12 @@ export default function DistributionsScreen() {
           data={filtered}
           keyExtractor={(item) => item.id.toString()}
           renderItem={({ item }) => (
-            <DispatchCard item={item} onPress={() => router.push(`/distribution/${item.id}`)} />
+            <DispatchCard
+              item={item}
+              onPress={() => router.push(`/distribution/${item.id}`)}
+              readiness={readinessFor(item.id)}
+              onOfflinePress={() => router.push({ pathname: "/distribution/[id]", params: { id: item.id, section: "offline" } })}
+            />
           )}
           contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 100 }]}
           refreshControl={<RefreshControl refreshing={isLoading} onRefresh={refetch} tintColor={colors.primary} />}
@@ -216,6 +241,7 @@ const styles = StyleSheet.create({
   filterText: { fontSize: 13, fontFamily: "Inter_500Medium" },
   list: { padding: 16, gap: 10 },
   card: { padding: 14, marginBottom: 8 },
+  readiness: { flexDirection: "row", alignItems: "center", gap: 8, borderTopWidth: 1, marginTop: 12, paddingTop: 12, minHeight: 48 },
   cardTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 10 },
   manifest: { fontSize: 15, fontFamily: "Inter_600SemiBold" },
   districtBadgeRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 5 },

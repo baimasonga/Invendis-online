@@ -74,7 +74,8 @@ const pill = StyleSheet.create({
 // ── Main Screen ───────────────────────────────────────────────────────────────
 
 export default function DistributionDetailScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, section } = useLocalSearchParams<{ id: string; section?: string }>();
+  const scrollRef = useRef<ScrollView>(null);
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { token } = useAuth();
@@ -225,6 +226,7 @@ export default function DistributionDetailScreen() {
 
   return (
     <ScrollView
+      ref={scrollRef}
       style={[styles.root, { backgroundColor: colors.background }]}
       contentContainerStyle={[styles.content, { paddingBottom: bottomPad + 120 }]}
       refreshControl={
@@ -282,7 +284,15 @@ export default function DistributionDetailScreen() {
         </View>
       </View>
 
-      <View style={[styles.offlineCard, { borderColor: packColor + "60", backgroundColor: packColor + "10" }]}>
+      <View
+        onLayout={event => {
+          if (section === "offline") {
+            const y = event.nativeEvent.layout.y;
+            requestAnimationFrame(() => scrollRef.current?.scrollTo({ y, animated: true }));
+          }
+        }}
+        style={[styles.offlineCard, { borderColor: packColor + "60", backgroundColor: packColor + "10" }]}
+      >
         <Text style={[styles.arrivedTitle, { color: packColor }]}>Offline verification before departure</Text>
         {savedPack && credentialStatus ? (
           <>
