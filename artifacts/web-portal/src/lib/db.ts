@@ -3578,3 +3578,38 @@ export async function bulkCheckDuplicates(
   const json = await resp.json();
   return json.duplicates ?? [];
 }
+
+// ── LEGACY POD RECOVERY STATUS (supervisor-only) ─────────────────────────────
+export type LegacyRecoveryImport = {
+  device_id: string;
+  imported_at: string | null;
+  synced_at: string | null;
+  pod_id: number | string | null;
+};
+export type LegacyRecoveryRow = {
+  auditId: number | string;
+  approvedAt: string | null;
+  ownerUserId: number | string | null;
+  ownerName: string | null;
+  verifiedByUserId: number | string | null;
+  evidence: string | null;
+  recordSha256: string | null;
+  index: number | null;
+  status: "approval_only" | "imported" | "synced";
+  imports: LegacyRecoveryImport[];
+};
+export type LegacyRecoveryPage = {
+  data: LegacyRecoveryRow[];
+  total: number;
+  page: number;
+  limit: number;
+};
+export async function listLegacyRecoveryStatus(page = 1, limit = 20): Promise<LegacyRecoveryPage> {
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  const json = await apiGet(`/api/pod/legacy-recovery/status?${params}`);
+  if (!Array.isArray(json?.data) || !Number.isSafeInteger(json?.total) || json.total < 0
+    || !Number.isSafeInteger(json?.page) || !Number.isSafeInteger(json?.limit)) {
+    throw new Error("Invalid recovery status response. Refresh to retry.");
+  }
+  return json as LegacyRecoveryPage;
+}

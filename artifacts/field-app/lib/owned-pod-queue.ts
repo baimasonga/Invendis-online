@@ -36,6 +36,7 @@ export interface LegacyRecoveryReceipt {
 }
 
 export interface LegacyRecoveryService {
+  acknowledge?(token: string, request: { auditId: number; deviceId: string; podId?: number }): Promise<unknown>;
   officers(token: string): Promise<Array<{ id: number; fullName: string }>>;
   verify(token: string, request: {
     index: number; recordJson: string; ownerUserId: number; evidence: string; confirmed: boolean;
@@ -46,6 +47,10 @@ interface RecoveryCheckpoint {
   receipt: LegacyRecoveryReceipt;
   queueItemId: string;
   importedAt: string;
+  deviceId?: string;
+  importAcknowledged?: boolean;
+  syncedPodId?: number;
+  syncAcknowledged?: boolean;
 }
 
 interface QueueStore {
@@ -54,6 +59,7 @@ interface QueueStore {
   lastSync: Record<string, string>;
   recoveries?: RecoveryCheckpoint[];
   mediaCleanup?: Array<{ id: string; ownerUserId: number; manifest: PodMediaManifest }>;
+  recoveryDeviceId?: string;
 }
 
 interface Storage {
@@ -73,7 +79,7 @@ const LEGACY_KEY = "@pod_queue";
 export function createOwnedPodQueue(
   storage: Storage,
   currentSession: () => QueueSession | null,
-  submit: (token: string, payload: Record<string, unknown>, assertSession: () => void) => Promise<void>,
+  submit: (token: string, payload: Record<string, unknown>, assertSession: () => void) => Promise<void | { id: number }>,
   changed: () => void = () => {},
   recovery?: LegacyRecoveryService,
   media?: PodMediaRetention,
@@ -125,9 +131,17 @@ export function createOwnedPodQueue(
         || !Number.isSafeInteger(entry.receipt.index) || entry.receipt.index < 0
         || typeof entry.receipt.recordJson !== "string" || !entry.queueItemId
         || !Number.isSafeInteger(entry.receipt.ownerUserId) || entry.receipt.ownerUserId <= 0
-        || !Number.isSafeInteger(entry.receipt.auditId) || entry.receipt.auditId <= 0))) {
+        || !Number.isSafeInteger(entry.receipt.auditId) || entry.receipt.auditId <= 0
+        || (entry.deviceId !== undefined && !/^[A-Za-z0-9-]{16,100}$/.test(entry.deviceId))
+        || (entry.syncedPodId !== undefined && (!Number.isSafeInteger(entry.syncedPodId) || entry.syncedPodId <= 0))
+        || (entry.importAcknowledged !== undefined && typeof entry.importAcknowledged !== "boolean")
+        || (entry.syncAcknowledged !== undefined && typeof entry.syncAcknowledged !== "boolean")))) {
       throw new Error("Recovery history is invalid. Saved work has been preserved.");
     }
+    if (store.recoveryDeviceId !== undefined && !/^[A-Za-z0-9-]{16,100}$/.test(store.recoveryDeviceId)) {
+      throw new Error("Recovery device history is invalid. Saved work has been preserved.");
+    }
+    store.recoveryDeviceId ??= newDeviceId();
     if (store.mediaCleanup !== undefined && (!Array.isArray(store.mediaCleanup)
       || store.mediaCleanup.some(entry => !entry || typeof entry.id !== "string"
         || !Number.isSafeInteger(entry.ownerUserId) || entry.ownerUserId <= 0 || !entry.manifest))) {
@@ -159,6 +173,51 @@ export function createOwnedPodQueue(
       mediaCleanup: [...(store.mediaCleanup ?? []), ...items.flatMap(item => item.mediaManifest
         ? [{ id: item.id, ownerUserId: item.mediaOwnerUserId, manifest: item.mediaManifest }] : [])],
     };
+  }
+
+  // A durable, random installation receipt, not a hardware identifier or secret.
+  const newDeviceId = () => `device-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+
+  async function flushAcknowledgements(session: QueueSession) {
+    if (!recovery?.acknowledge) return;
+    for (const checkpoint of [...(store.recoveries ?? [])]) {
+      if (checkpoint.receipt.ownerUserId !== session.userId
+        && checkpoint.receipt.verifiedByUserId !== session.userId) continue;
+      assertSession(session);
+      // Upgrade old on-device receipts without inferring sync from a missing item
+      // (the owner might have explicitly deleted it).
+      if (!checkpoint.deviceId) {
+        await save({ ...store, recoveries: store.recoveries?.map(value => value === checkpoint
+          ? { ...value, deviceId: store.recoveryDeviceId } : value) });
+      }
+      let current = store.recoveries!.find(value => value.queueItemId === checkpoint.queueItemId)!;
+      try {
+        if (!current.importAcknowledged) {
+          assertSession(session);
+          await recovery.acknowledge(session.token, {
+            auditId: current.receipt.auditId, deviceId: current.deviceId!,
+          });
+          current = { ...current, importAcknowledged: true };
+          await save({ ...store, recoveries: store.recoveries!.map(value =>
+            value.queueItemId === current.queueItemId ? current : value) });
+        }
+        if (current.syncedPodId && !current.syncAcknowledged && current.receipt.ownerUserId === session.userId) {
+          assertSession(session);
+          await recovery.acknowledge(session.token, {
+            auditId: current.receipt.auditId, deviceId: current.deviceId!, podId: current.syncedPodId,
+          });
+          current = { ...current, syncAcknowledged: true };
+          await save({ ...store, recoveries: store.recoveries!.map(value =>
+            value.queueItemId === current.queueItemId ? current : value) });
+        }
+      } catch (error) {
+        // Do not replay PoD submission for an acknowledgement outage. Receipts
+        // survive queue retirement, sign-out, offline operation, and restart.
+        if (!loaded) throw error; // Ambiguous local write must reload before further mutation.
+        assertSession(session);
+      }
+    }
+    assertSession(session);
   }
 
   async function retain(item: QueuedPoD): Promise<QueuedPoD> {
@@ -193,6 +252,7 @@ export function createOwnedPodQueue(
     return lock(async () => {
       await load();
       assertSession(session);
+      await flushAcknowledgements(session);
       syncingSession = session;
       changed();
       const result: SyncResult = { success: 0, failed: 0, failedItems: [] };
@@ -203,6 +263,7 @@ export function createOwnedPodQueue(
           assertSession(session);
           let updated: QueuedPoD | null = null;
           let checkpointing = false;
+          let submittedPodId: number | undefined;
           try {
             // Upgrade older owned records before upload, without ever touching their sources.
             if (!item.mediaManifest && hasPendingPodMedia(item.payload)) {
@@ -218,7 +279,18 @@ export function createOwnedPodQueue(
               await media.validate(item.mediaOwnerUserId, item.id, item.payload, item.mediaManifest);
             }
             assertSession(session);
-            await submit(session.token, item.payload, () => assertSession(session));
+            const checkpoint = store.recoveries?.find(entry => entry.queueItemId === item.id);
+            const response = await submit(session.token, checkpoint ? {
+              ...item.payload,
+              submissionKey: typeof item.payload.submissionKey === "string" && item.payload.submissionKey.trim()
+                ? item.payload.submissionKey.trim() : `legacy-recovery:${checkpoint.receipt.auditId}`,
+            } : item.payload, () => assertSession(session));
+            if (checkpoint && recovery?.acknowledge) {
+              if (!response || !Number.isSafeInteger(response.id) || response.id <= 0) {
+                throw new Error("Server did not return the recovered PoD identifier. Retry safely when connected.");
+              }
+              submittedPodId = response.id;
+            }
           } catch (error) {
             if (checkpointing) throw error;
             // A session interruption is not a delivery failure and must not consume retries.
@@ -231,7 +303,8 @@ export function createOwnedPodQueue(
           // signed out while the server was responding. Checkpoint it before stopping.
           await save(updated
             ? { ...store, items: store.items.map(existing => existing.id === item.id ? updated! : existing) }
-            : retire([item]));
+            : { ...retire([item]), recoveries: store.recoveries?.map(entry => entry.queueItemId === item.id
+              && submittedPodId ? { ...entry, syncedPodId: submittedPodId } : entry) });
           await cleanupMedia();
           if (updated) {
             result.failed++;
@@ -239,6 +312,7 @@ export function createOwnedPodQueue(
               farmerName: String(item.payload.farmerName ?? `Farmer #${item.payload.farmerId ?? "—"}`) });
           } else result.success++;
           assertSession(session);
+          await flushAcknowledgements(session);
         }
         const now = new Date().toISOString();
         await save({ ...store, lastSync: { ...store.lastSync, [session.userId]: now } });
@@ -252,6 +326,10 @@ export function createOwnedPodQueue(
 
   return {
     initialize: () => lock(load),
+    async acknowledgeRecoveries(session: QueueSession | null) {
+      assertSession(session);
+      return lock(async () => { await load(); assertSession(session); await flushAcknowledgements(session); });
+    },
     snapshot(session: QueueSession | null) {
       return {
         queue: session ? store.items.filter(item => owns(item, session)) : [],
@@ -297,6 +375,7 @@ export function createOwnedPodQueue(
           if (existing.receipt.recordJson !== recordJson) throw new Error("Original record conflicts with recovery history.");
           await recovery.officers(session.token);
           assertSession(session);
+          await flushAcknowledgements(session);
           return existing.receipt;
         }
         if (!confirmed || !Number.isSafeInteger(ownerUserId) || ownerUserId <= 0 || evidence.trim().length < 20) {
@@ -328,9 +407,12 @@ export function createOwnedPodQueue(
         // One atomic value contains the delivery AND receipt. Originals are never
         // rewritten or deleted, including on storage failure or process termination.
         await save({ ...store, items: [...store.items, item], recoveries: [
-          ...(store.recoveries ?? []), { receipt, queueItemId: id, importedAt: new Date().toISOString() },
+          ...(store.recoveries ?? []), {
+            receipt, queueItemId: id, importedAt: new Date().toISOString(), deviceId: store.recoveryDeviceId,
+          },
         ] });
         assertSession(session);
+        await flushAcknowledgements(session);
         return receipt;
       });
     },

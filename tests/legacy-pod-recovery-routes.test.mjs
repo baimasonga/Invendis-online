@@ -18,7 +18,7 @@ const bundle = await build({
     setup(builder) {
       builder.onResolve({ filter: /\/supabase\.js$/ }, () => ({ path: "database", namespace: "test" }));
       builder.onLoad({ filter: /./, namespace: "test" }, () => ({
-        contents: "export const supa = { from(table) { return globalThis.__recoveryDb.from(table); } };",
+        contents: "export const supa = { from(table) { return globalThis.__recoveryDb.from(table); }, rpc(name,args) { return globalThis.__recoveryDb.rpc(name,args); } };",
       }));
     },
   }],
@@ -35,7 +35,8 @@ const body = () => ({
   evidence: "Verified signed register and confirmed capture directly with officer.", confirmed: true,
 });
 
-function database({ actorRole = "Admin", actorActive = true, auditFailure = false, auditThrow = false, ownerFailure = false } = {}) {
+function database({ actorRole = "Admin", actorActive = true, auditFailure = false, auditThrow = false, ownerFailure = false,
+  approvals = [], imports = [], ackError = null } = {}) {
   const audit = [];
   const users = [
     { id: 90, username: "supervisor", full_name: "Supervisor", role: actorRole, is_active: actorActive },
@@ -45,11 +46,18 @@ function database({ actorRole = "Admin", actorActive = true, auditFailure = fals
   ];
   return {
     audit,
+    rpcCalls: [],
+    async rpc(name, args) {
+      this.rpcCalls.push({ name, args });
+      return { data: ackError ? null : { audit_id: args.p_audit_id, device_id: args.p_device_id }, error: ackError };
+    },
     from(table) {
       const filters = [];
       let insert;
+      let start = 0, end = Infinity;
       const query = {
         select() { return query; }, order() { return query; },
+        range(a, b) { start = a; end = b; return query; },
         eq(key, value) { filters.push(row => row[key] === value); return query; },
         in(key, values) { filters.push(row => values.includes(row[key])); return query; },
         maybeSingle() { query.singleResult = true; return query; },
@@ -59,8 +67,15 @@ function database({ actorRole = "Admin", actorActive = true, auditFailure = fals
           if (table === "audit_logs") {
             if (auditThrow) return Promise.reject(new Error("Database disconnected")).then(resolve, reject);
             if (auditFailure) return Promise.resolve({ error: { message: "Disk full" }, data: null }).then(resolve, reject);
+            if (!insert) {
+              const rows = approvals.filter(row => filters.every(filter => filter(row)));
+              return Promise.resolve({ data: rows.slice(start, end + 1), count: rows.length, error: null }).then(resolve, reject);
+            }
             audit.push(insert);
             return Promise.resolve({ data: { id: 103 }, error: null }).then(resolve, reject);
+          }
+          if (table === "legacy_pod_recovery_imports") {
+            return Promise.resolve({ data: imports.filter(row => filters.every(filter => filter(row))), error: null }).then(resolve, reject);
           }
           assert.equal(table, "users"); // No dispatch lookup may establish identity.
           const rows = users.filter(row => filters.every(filter => filter(row)));
@@ -158,4 +173,50 @@ test("officer review lists active operational users, without using current assig
   const result = await request(database(), { method: "GET", path: "/api/pod/legacy-recovery/officers" });
   assert.equal(result.status, 200);
   assert.deepEqual(result.body, [{ id: 90, fullName: "Supervisor" }, { id: 11, fullName: "Capturing officer" }]);
+});
+
+test("status is global-supervisor-only and keeps approval, per-device import and confirmed sync distinct", async () => {
+  const path = "/api/pod/legacy-recovery/status";
+  for (const actorRole of ["FieldOfficer", "DistrictCoordinator", "WarehouseManager", "Viewer"]) {
+    assert.equal((await request(database({ actorRole }), { method: "GET", path })).status, 403);
+  }
+  const approvals = [1, 2, 3].map(id => ({
+    id, action: "AUTHORIZE_LEGACY_RECOVERY", user_id: 90, created_at: "2026-09-01T00:00:00Z",
+    metadata: JSON.stringify({ ...body(), recordSha256: "abc", ownerName: "Officer" }),
+  }));
+  const imports = [
+    { audit_id: 2, device_id: "device-installation-0001", imported_at: "now", pod_id: null, synced_at: null },
+    { audit_id: 3, device_id: "device-installation-0001", imported_at: "now", pod_id: 501, synced_at: "now" },
+    { audit_id: 3, device_id: "device-installation-0002", imported_at: "now", pod_id: null, synced_at: null },
+  ];
+  const db = database({ approvals, imports });
+  const result = await request(db, { method: "GET", path });
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.data.map(row => row.status), ["approval_only", "imported", "synced"]);
+  assert.equal(result.body.data[2].imports.length, 2);
+  assert.equal(result.body.data[0].recordJson, undefined);
+  assert.equal(result.body.total, 3);
+  const second = await request(db, { method: "GET", path: `${path}?page=2&limit=1` });
+  assert.equal(second.body.data[0].auditId, 2);
+  assert.equal(second.body.total, 3);
+  assert.equal((await request(db, { method: "GET", path: `${path}?limit=1000` })).status, 400);
+});
+
+test("acknowledgement binds authenticated actor and delegates durable validation to transaction", async () => {
+  const path = "/api/pod/legacy-recovery/acknowledge";
+  const data = { auditId: 103, deviceId: "device-installation-0001", podId: 501 };
+  const db = database();
+  const result = await request(db, { path, data });
+  assert.equal(result.status, 200);
+  assert.deepEqual(db.rpcCalls, [{ name: "acknowledge_legacy_pod_recovery", args: {
+    p_audit_id: 103, p_device_id: data.deviceId, p_actor_id: 90, p_pod_id: 501,
+  } }]);
+  assert.equal((await request(db, { path, data, auth: false })).status, 401);
+  assert.equal((await request(db, { path, data: { ...data, p_actor_id: 11 } })).status, 400);
+  for (const [message, status] of [
+    ["Forbidden recovery acknowledgement", 403], ["PoD does not match recovery approval", 409],
+    ["Import acknowledgement required before sync", 409], ["database disconnected", 503],
+  ]) {
+    assert.equal((await request(database({ ackError: { message } }), { path, data })).status, status);
+  }
 });
