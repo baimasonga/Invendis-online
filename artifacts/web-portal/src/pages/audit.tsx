@@ -22,6 +22,7 @@ import {
   ChevronDown, ChevronUp, Eye, EyeOff,
 } from "lucide-react";
 import { PageHeader } from "@/components/PageHeader";
+import { LegacyRecoveryStatus } from "@/components/LegacyRecoveryStatus";
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -682,6 +683,8 @@ export default function AuditLogs() {
           </div>
         }
       />
+
+      <LegacyRecoveryStatus />
 
       {/* ── Stats Panel ─────────────────────────────────────────────────────── */}
       {showStats && <StatsPanel stats={stats} loading={statsLoading} />}

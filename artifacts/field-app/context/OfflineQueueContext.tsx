@@ -57,6 +57,7 @@ async function submitPod(token: string, payload: Record<string, unknown>, assert
     const err = await res.json().catch(() => ({}));
     throw new Error((err as { error?: string }).error ?? `Server error ${res.status}`);
   }
+  return await res.json() as { id: number };
 }
 
 export function OfflineQueueProvider({ children }: { children: React.ReactNode }) {
@@ -68,11 +69,23 @@ export function OfflineQueueProvider({ children }: { children: React.ReactNode }
     verify: (token, request) => apiFetch("/pod/legacy-recovery", token, {
       method: "POST", body: JSON.stringify(request),
     }),
+    acknowledge: (token, request) => apiFetch("/pod/legacy-recovery/acknowledge", token, {
+      method: "POST", body: JSON.stringify(request),
+    }),
   }, nativePodMedia));
 
   useEffect(() => {
     store.initialize().catch(error => setQueueError(error instanceof Error ? error.message : "Could not load saved deliveries."));
   }, [store]);
+
+  useEffect(() => {
+    if (!session) return;
+    const retry = () => store.acknowledgeRecoveries(session).catch(error =>
+      setQueueError(error instanceof Error ? error.message : "Recovery receipts could not be saved."));
+    void retry();
+    const timer = setInterval(retry, 60_000);
+    return () => clearInterval(timer);
+  }, [store, session]);
 
   return (
     <OfflineQueueContext.Provider value={{

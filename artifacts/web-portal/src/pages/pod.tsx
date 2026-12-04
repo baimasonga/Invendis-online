@@ -23,6 +23,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { SubmitPodModal } from "@/components/modals/SubmitPodModal";
 import { useToast } from "@/hooks/use-toast";
 import { PageHeader } from "@/components/PageHeader";
+import { LegacyRecoveryStatus } from "@/components/LegacyRecoveryStatus";
 import { StatusBadge } from "@/components/StatusBadge";
 import { countBucket, trackEvent } from "@/lib/analytics";
 
@@ -1176,6 +1177,8 @@ export default function ProofOfDelivery() {
           </div>
         }
       />
+
+      <LegacyRecoveryStatus />
 
       {/* Stats */}
       {stats && (

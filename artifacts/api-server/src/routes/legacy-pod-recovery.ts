@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { requireAuth, requireRoles } from "../lib/auth.js";
+import { requireAuth, requireRoles, requireAnyAuth, requireRoleIfJwt } from "../lib/auth.js";
 import { supa } from "../lib/supabase.js";
 
 const router = Router();
@@ -16,6 +16,61 @@ const requestSchema = z.object({
   evidence: z.string().trim().min(20).max(2000),
   confirmed: z.literal(true),
 });
+
+router.post("/api/pod/legacy-recovery/acknowledge", requireAuth, async (req, res) => {
+  const parsed = z.object({
+    auditId: z.number().int().positive(),
+    deviceId: z.string().regex(/^[A-Za-z0-9-]{16,100}$/),
+    podId: z.number().int().positive().optional(),
+  }).strict().safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: "Invalid recovery acknowledgement." }); return; }
+  // Transaction validates original authorization, current actor, and the actual
+  // persisted PoD. Client claims alone can never establish successful sync.
+  const { data, error } = await supa.rpc("acknowledge_legacy_pod_recovery", {
+    p_audit_id: parsed.data.auditId, p_device_id: parsed.data.deviceId,
+    p_actor_id: req.user!.userId, p_pod_id: parsed.data.podId ?? null,
+  });
+  if (error) {
+    const forbidden = /Forbidden/.test(error.message);
+    const invalid = /not found|required before sync|does not match|already linked|Invalid device/.test(error.message);
+    res.status(forbidden ? 403 : invalid ? 409 : 503).json({
+      error: forbidden ? "Not authorized to acknowledge this recovery."
+        : invalid ? error.message : "Recovery acknowledgement unavailable; saved receipt must be retried.",
+    });
+    return;
+  }
+  res.json(data);
+});
+
+router.get("/api/pod/legacy-recovery/status", requireAnyAuth,
+  requireRoleIfJwt("Admin", "ProjectManager"), async (req, res) => {
+    const parsed = z.object({
+      page: z.coerce.number().int().min(1).max(100000).default(1),
+      limit: z.coerce.number().int().min(1).max(100).default(20),
+    }).safeParse(req.query);
+    if (!parsed.success) { res.status(400).json({ error: "Invalid recovery page." }); return; }
+    const { page, limit } = parsed.data;
+    const { data: approvals, error, count } = await supa.from("audit_logs")
+      .select("id,created_at,user_id,metadata", { count: "exact" })
+      .eq("action", "AUTHORIZE_LEGACY_RECOVERY").order("id", { ascending: false })
+      .range((page - 1) * limit, page * limit - 1);
+    if (error) { res.status(503).json({ error: "Recovery status unavailable." }); return; }
+    const ids = (approvals ?? []).map(row => row.id);
+    const imports = await supa.from("legacy_pod_recovery_imports")
+      .select("audit_id,device_id,imported_at,synced_at,pod_id").in("audit_id", ids);
+    if (imports.error) { res.status(503).json({ error: "Recovery acknowledgements unavailable." }); return; }
+    res.json({ page, limit, total: count ?? 0, data: (approvals ?? []).map(row => {
+      const meta = typeof row.metadata === "string" ? JSON.parse(row.metadata) : row.metadata;
+      const devices = (imports.data ?? []).filter(entry => String(entry.audit_id) === String(row.id));
+      return {
+        auditId: row.id, approvedAt: row.created_at, verifiedByUserId: row.user_id,
+        ownerUserId: meta.ownerUserId, ownerName: meta.ownerName, evidence: meta.evidence,
+        recordSha256: meta.recordSha256, index: meta.index,
+        status: devices.some(entry => entry.pod_id !== null) ? "synced" : devices.length ? "imported" : "approval_only",
+        imports: devices,
+      };
+    }) });
+  });
 
 router.get("/api/pod/legacy-recovery/officers", requireAuth, supervisors, async (_req, res) => {
   const { data, error } = await supa.from("users").select("id,full_name,role,is_active")
