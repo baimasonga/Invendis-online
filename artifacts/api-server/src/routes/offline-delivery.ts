@@ -127,13 +127,23 @@ router.get("/api/dispatch/:id/offline-pack", requireAnyAuth, requireRoleIfJwt(..
     for (const allocation of allocations ?? []) assignedFarmerIds.add(Number(allocation.farmer_id));
     if ((allocations?.length ?? 0) < pageSize) break;
   }
-  const { data: proofs, error } = await supa.from("pod_verification_proofs")
-    .select("farmer_id,token_hash,method,expires_at")
-    .eq("dispatch_id", dispatchId)
-    .in("method", ["offline_qr", "offline_pin"])
-    .is("consumed_at", null).is("revoked_at", null)
-    .gt("expires_at", new Date().toISOString());
-  if (error) { res.status(500).json({ error: error.message }); return; }
+  const proofs: Array<{ farmer_id: number; token_hash: string; method: string; expires_at: string }> = [];
+  // QR and PIN each occupy a row, so proof counts can exceed the row limit
+  // even for smaller manifests. Use a unique order and one expiry cutoff.
+  const expiresAfter = new Date().toISOString();
+  for (let offset = 0; ; offset += pageSize) {
+    const { data: proofPage, error } = await supa.from("pod_verification_proofs")
+      .select("farmer_id,token_hash,method,expires_at")
+      .eq("dispatch_id", dispatchId)
+      .in("method", ["offline_qr", "offline_pin"])
+      .is("consumed_at", null).is("revoked_at", null)
+      .gt("expires_at", expiresAfter)
+      .order("id")
+      .range(offset, offset + pageSize - 1);
+    if (error) { res.status(500).json({ error: error.message }); return; }
+    proofs.push(...(proofPage ?? []));
+    if ((proofPage?.length ?? 0) < pageSize) break;
+  }
   res.json({
     version: 1,
     generatedAt: new Date().toISOString(),
@@ -142,7 +152,7 @@ router.get("/api/dispatch/:id/offline-pack", requireAnyAuth, requireRoleIfJwt(..
     destination,
     arrivalPolicy: OFFLINE_ARRIVAL_POLICY,
     assignedFarmerIds: [...assignedFarmerIds],
-    credentials: proofs ?? [],
+    credentials: proofs,
   });
 });
 
